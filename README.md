@@ -219,6 +219,7 @@ board_top            (board/board_top.vhd)  debounce BTNU/BTNC, 1-cycle start pu
      │                                      layer 1: 10 x (w1 * h >> 5) + o[j]
      │                                      argmax:  result register
      ├─ IMem         (materials/, as given) 112 pixels per read,  address 8*img + r = img & r(2:0)
+     │                                      (32-bit halves of each bank swapped back in circuito: im_fix)
      ├─ WMem0        (materials/, as given) 112 weights per read, address 7*m + r (a counter 0..895)
      └─ WMem1        (materials/, as given) 10 weights per read,  address m
 ```
@@ -323,7 +324,7 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
 | # | Piece | Owner | Target date |
 |---|---|---|---|
 | 0 | Expected values from the SW model (done: memories match the model; model gets 14/16, images 2 and 7 wrong) | Isam | 26-11 |
-| 1 | Layer 0: `control` + `datapath` + `circuito`, checks every `h[m]` (in progress: datapath and control written, branch `piece1-layer0`) | Isam | 03-12 |
+| 1 | Layer 0: `control` + `datapath` + `circuito`, checks every `h[m]` (**done in simulation**: all 128 `h` of all 16 images match; timing not checked yet; branch `piece1-layer0`) | Isam | 03-12 |
 | 2 | Layer 1, argmax, `done`/`result`: all 16 images | ____ | 07-12 |
 | 3 | Restart and extreme cases | ____ | 10-12 |
 | 4 | Board top and demo | ____ | 12-12 |
@@ -371,7 +372,7 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
   6. [x] control: flag chain, `hValid`/`hAddr`
   7. [x] `src/circuito.vhd`: wires control, datapath, `IMem` and `WMem0` (`result` = 0 until piece 2)
   8. [x] `sim/circuito_tb.vhd`: classifies the 16 images back to back and checks every `h[m]`
-     (written; waiting for the first simulation run)
+     (**passes**: no `h` errors in the 16 images, simulation ends with `circuito_tb PASSED`)
 - **Testbench architecture: two processes.**
   - `stimulus` drives the inputs: reset, then for each image sets `img`, gives `start` a 1-cycle
     pulse (inputs change on the falling edge), waits for `done` with a 2000-cycle timeout, checks
@@ -386,7 +387,28 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
 - First synthesis (layer 0 only): 0 errors, 0 critical warnings. 5 589 LUTs (27 %), 1 657 FFs,
   35 RAMB36, 0 DSPs (the 112 multipliers are in LUTs). Timing not checked yet (no clock
   constraint while the board `.xdc` is disabled).
-- Done when: all 128 `h` of all 16 images match.
+- **Bug found and fixed: the IM memory delivers each 64-bit word with its two halves swapped.**
+  - *What we saw:* the first simulation gave `h[5] = 78` (expected 0) and `h[10] = 0` (expected
+    1708) for image 0. All other `h` "matched", but only because most of them are 0 anyway.
+  - *Why:* `IMem` is built from Vivado's `BRAM_SINGLE_MACRO` with 64-bit words. For that width
+    the macro connects the block RAM's outputs the wrong way round: the lower half of each stored
+    word (pixels `k..k+7`) comes out on bits 63..32, and the upper half (pixels `k+8..k+15`) on
+    bits 31..0. You can see it in Vivado's own `BRAM_SINGLE_MACRO.vhd` (`DOADO =>
+    do_pattern(63 downto 32)`, `DOBDO => do_pattern(31 downto 0)`). So each pixel was multiplied
+    by the wrong weight. This is the problem the professor warned about.
+  - *How we found it:* recomputing image 0's `h` in Python under different assumptions ("pixels
+    reversed", "rows shifted by one tick", "halves swapped", …). Only "halves swapped" gave exactly
+    `h[5] = 78` and `h[10] = 0`.
+  - *Fix:* in `src/circuito.vhd`, the `im_fix` loop crosses the wires back (`im_data` → `im_row`)
+    before the datapath, so the datapath still sees pixel `p` in bits `4p+3 .. 4p`. Wiring only,
+    no extra hardware.
+  - *Not affected:* `WMem0` (32-bit words use another part of the macro) and the expected values
+    (`gen_expected.py` reads the memory file's contents, which are right; the swap happens at the
+    macro's output).
+  - *For the report:* this is one of the "Vivado surprises" to explain.
+- Done when: all 128 `h` of all 16 images match. **Met in behavioural simulation.** Still to do
+  before merging into `main`: check that each image takes 903 cycles (printed by the testbench).
+  Timing (WNS at 10 ns) is checked in piece 5, once the board `.xdc` is in use.
 - PDF: FSMD, number representation, layer 0, `hValid`/`hAddr`/`hOut`.
 
 ### Piece 2: layer 1, argmax, done/result
@@ -479,9 +501,14 @@ documents its latency in cycles in a comment at the top.
   products from the start.
 - **Area**: 112 LUT multipliers (4 x 8 bits) plus the tree should fit in 20 800 LUTs; measure in
   piece 1.
-- **Vivado surprises seen in Lab 2**: multipliers mapped to LUTs instead of DSPs, replica
-  registers, enable-gating cells inside the BRAM macros. Explain them in the report instead of
-  leaving unexplained warnings.
+- **Vivado surprises** (explain them in the report, don't leave them unexplained):
+  - from Lab 2: multipliers mapped to LUTs instead of DSPs, replica registers, enable-gating cells
+    inside the BRAM macros;
+  - Lab 3: **IM's 64-bit words come out with their 32-bit halves swapped** (fixed in
+    `circuito.vhd`, see piece 1). The header comment of `materials/IMem.vhd` describes the stored
+    order, not the order on its output;
+  - Lab 3: the first synthesis reports about 177 cells inside each IM bank, though a BRAM is one
+    cell (probably multiplier logic moved across the block boundary); look at it in piece 5.
 - **Restart without reset**: every counter, flag and `o` register must return to its initial
   value on a new `start`; piece 3 tests it.
 

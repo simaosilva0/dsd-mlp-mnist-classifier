@@ -29,6 +29,7 @@ architecture structural of circuito is
 
   -- memory data (memories -> datapath)
   signal im_data  : std_logic_vector(447 downto 0);
+  signal im_row   : std_logic_vector(447 downto 0);   -- IM data with the 32-bit halves put back
   signal wm0_data : std_logic_vector(895 downto 0);
 
   -- datapath control (control -> datapath)
@@ -59,7 +60,7 @@ begin
   u_datapath : entity work.datapath
     port map (
       clk      => clk,
-      im_data  => im_data,
+      im_data  => im_row,
       wm0_data => wm0_data,
       ld_p     => ld_p,
       ld_t     => ld_t,
@@ -76,6 +77,13 @@ begin
       addr => addr_im,
       data => im_data);
 
+  -- IMem fix: for 64-bit words, BRAM_SINGLE_MACRO outputs the two 32-bit halves of each
+  -- bank swapped (stored bits 31..0 come out on 63..32 and vice versa). Swap them back,
+  -- so pixel p is again in im_row(4p+3 downto 4p). Wiring only, no logic.
+  im_fix : for j in 0 to 6 generate
+    im_row(64*j + 31 downto 64*j)      <= im_data(64*j + 63 downto 64*j + 32);
+    im_row(64*j + 63 downto 64*j + 32) <= im_data(64*j + 31 downto 64*j);
+  end generate;
   u_wmem0 : entity work.WMem0
     port map (
       clk  => clk,
