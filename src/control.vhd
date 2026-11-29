@@ -1,22 +1,50 @@
--- Control unit (pipelined version).
+-------------------------------------------------------------------------------
+-- Control unit of the MLP: the only FSM of the design.
+-- Layer 0 (piece 1): row counters, IM/WM0 addresses, stage enables, hValid.
+--
+-- FSM (4 states):  IDLE --start--> RUN --row 895--> DRAIN --h[127] out--> DONE
+--                  DONE --start--> RUN   (new classification, no reset needed)
+--   start is accepted only in IDLE or DONE (go); it latches img and clears
+--   the counters. done = 1 only in DONE.
+--
+-- Counters (no multipliers):
+--   row  0..895, +1 per RUN tick  -> WM0 address (= 7*m + r)
+--   r    0..6, row in the neuron  -> IM address img_reg & r (= 8*img + r)
+--   hcnt 0..127, +1 per hValid    -> hAddr
+--
+-- Flag chain: in the RUN tick that presents a row, v0 (valid), f0 (row 0 of a
+-- neuron) and l0 (row 6) are computed, then shifted one flip-flop per tick so
+-- each arrives at a datapath stage together with its row:
+--   ld_p = v(1)  ld_t = v(2)  ld_s = v(3)  ld_acc = v(4)  first = f(4)
+--   ld_h = l(5)  hValid = l(6)
+--
+-- Timing: start accepted at tick 0, row 0 presented at tick 1, h[m] valid at
+-- tick 7m + 13, h[127] at tick 902, done = 1 from tick 903.
+-------------------------------------------------------------------------------
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 entity control is
   port (
-    clk       : in  std_logic;
-    reset     : in  std_logic;
-    sel       : out std_logic;
-    ld_p      : out std_logic;
-    ld_s      : out std_logic;
-    ld_acc    : out std_logic;
-    first     : out std_logic;
-    addrIMemB : out std_logic_vector(3 downto 0);
-    addrWMemA : out std_logic_vector(7 downto 0);
-    addrOMemC : out std_logic_vector(3 downto 0);
-    we        : out std_logic;
-    done      : out std_logic
+    clk      : in  std_logic;
+    reset    : in  std_logic;                       -- synchronous, active high
+    start    : in  std_logic;
+    img      : in  std_logic_vector(3 downto 0);
+    -- memory addresses
+    addr_im  : out std_logic_vector(6 downto 0);    -- 8*img + r
+    addr_wm0 : out std_logic_vector(9 downto 0);    -- 7*m + r = row
+    -- datapath control
+    ld_p     : out std_logic;
+    ld_t     : out std_logic;
+    ld_s     : out std_logic;
+    ld_acc   : out std_logic;
+    first    : out std_logic;
+    ld_h     : out std_logic;
+    -- outputs of the MLP
+    hValid   : out std_logic;
+    hAddr    : out std_logic_vector(6 downto 0);
+    done     : out std_logic
     );
 end control;
 
@@ -25,20 +53,31 @@ architecture behavioral of control is
   type state_t is (S_IDLE, S_RUN, S_DRAIN, S_DONE);
   signal state, next_state : state_t := S_IDLE;
 
-  signal ph   : std_logic            := '0';
-  signal wcnt : unsigned(7 downto 0) := (others => '0');  -- 16*m + k/4
-  signal ocnt : unsigned(3 downto 0) := (others => '0');
+  signal img_reg : unsigned(3 downto 0) := (others => '0');   -- image latched at start
+  signal row     : unsigned(9 downto 0) := (others => '0');   -- WM0 row, 0..895
+  signal r       : unsigned(2 downto 0) := (others => '0');   -- row inside the neuron, 0..6
 
-  -- valid, first and last flags, delayed one cycle per pipeline stage
-  signal v1, f1, l1  : std_logic;
-  signal v2, v3      : std_logic := '0';
-  signal f2, f3      : std_logic := '0';
-  signal l2, l3, l4  : std_logic := '0';
-  signal last_item   : std_logic;
+  signal go       : std_logic;   -- a start that is accepted
+  signal last_row : std_logic;   -- RUN is presenting row 895 (the last one)
+  signal h_last   : std_logic;   -- h[127] is out: the pipeline is empty (part 6)
+
+  -- flags computed when a row's address is presented (RUN tick) ...
+  signal v0, f0, l0 : std_logic;
+  -- ... and delayed one flip-flop per tick, so they arrive with their row
+  signal v : std_logic_vector(1 to 4) := (others => '0');   -- valid row
+  signal f : std_logic_vector(1 to 4) := (others => '0');   -- first row of a neuron
+  signal l : std_logic_vector(1 to 6) := (others => '0');   -- last row of a neuron
+
+  signal hcnt : unsigned(6 downto 0) := (others => '0');    -- index of the next h to come out
 
 begin
 
-  process (clk)
+  -- start is accepted only when not running; during a run it is ignored.
+  go       <= '1' when start = '1' and (state = S_IDLE or state = S_DONE) else '0';
+  last_row <= '1' when state = S_RUN and row = 895 else '0';
+
+  -- FSM state register (synchronous reset)
+  state_reg : process (clk)
   begin
     if rising_edge(clk) then
       if reset = '1' then
@@ -49,69 +88,92 @@ begin
     end if;
   end process;
 
-  last_item <= '1' when state = S_RUN and ph = '1' and wcnt = 0 else '0';
-
-  process (state, last_item, l4, ocnt)
+  -- FSM next state
+  next_state_logic : process (state, go, last_row, h_last)
   begin
     case state is
-      when S_IDLE => next_state <= S_RUN;
+      when S_IDLE =>
+        if go = '1' then next_state <= S_RUN; else next_state <= S_IDLE; end if;
       when S_RUN =>
-        if last_item = '1' then
-          next_state <= S_DRAIN;
-        else
-          next_state <= S_RUN;
-        end if;
+        if last_row = '1' then next_state <= S_DRAIN; else next_state <= S_RUN; end if;
       when S_DRAIN =>
-        if l4 = '1' and ocnt = "1111" then
-          next_state <= S_DONE;
-        else
-          next_state <= S_DRAIN;
-        end if;
-      when S_DONE => next_state <= S_DONE;
+        if h_last = '1' then next_state <= S_DONE; else next_state <= S_DRAIN; end if;
+      when S_DONE =>
+        if go = '1' then next_state <= S_RUN; else next_state <= S_DONE; end if;
     end case;
   end process;
 
-  v1 <= '1' when state = S_RUN else '0';
-  f1 <= '1' when state = S_RUN and ph = '0' and wcnt(3 downto 0) = "0000" else '0';
-  l1 <= '1' when state = S_RUN and ph = '1' and wcnt(3 downto 0) = "0000" else '0';
-
-  process (clk)
+  -- Counters: cleared by reset or by an accepted start, advanced on every RUN tick.
+  counters : process (clk)
   begin
     if rising_edge(clk) then
       if reset = '1' then
-        ph   <= '0';
-        wcnt <= (others => '0');
-        ocnt <= (others => '0');
-        v2 <= '0'; v3 <= '0';
-        f2 <= '0'; f3 <= '0';
-        l2 <= '0'; l3 <= '0'; l4 <= '0';
-      else
-        if v1 = '1' then
-          ph <= not ph;
-          if ph = '0' then
-            wcnt <= wcnt + 1;
-          end if;
+        row     <= (others => '0');
+        r       <= (others => '0');
+        img_reg <= (others => '0');
+      elsif go = '1' then
+        row     <= (others => '0');
+        r       <= (others => '0');
+        img_reg <= unsigned(img);
+      elsif state = S_RUN then
+        row <= row + 1;
+        if r = 6 then
+          r <= (others => '0');
+        else
+          r <= r + 1;
         end if;
-        if l4 = '1' then
-          ocnt <= ocnt + 1;
-        end if;
-        v2 <= v1; v3 <= v2;
-        f2 <= f1; f3 <= f2;
-        l2 <= l1; l3 <= l2; l4 <= l3;
       end if;
     end if;
   end process;
 
-  sel    <= ph;
-  ld_p   <= v1;
-  ld_s   <= v2;
-  ld_acc <= v3;
-  first  <= f3;
-  we     <= l4;
-  done   <= '1' when state = S_DONE else '0';
+  -- Memory addresses (no multiplier: 8*img + r is concatenation, 7*m + r is counted)
+  addr_wm0 <= std_logic_vector(row);
+  addr_im  <= std_logic_vector(img_reg & r);
 
-  addrWMemA <= std_logic_vector(wcnt);
-  addrIMemB <= std_logic_vector(wcnt(3 downto 0));
-  addrOMemC <= std_logic_vector(ocnt);
+  done <= '1' when state = S_DONE else '0';
 
+  -- Flags of the row whose address is presented in this tick.
+  v0 <= '1' when state = S_RUN else '0';
+  f0 <= '1' when state = S_RUN and r = 0 else '0';
+  l0 <= '1' when state = S_RUN and r = 6 else '0';
+
+  -- Flag chain: one flip-flop per tick (shift registers).
+  flag_chain : process (clk)
+  begin
+    if rising_edge(clk) then
+      if reset = '1' then
+        v <= (others => '0');
+        f <= (others => '0');
+        l <= (others => '0');
+      else
+        v <= v0 & v(1 to 3);
+        f <= f0 & f(1 to 3);
+        l <= l0 & l(1 to 5);
+      end if;
+    end if;
+  end process;
+
+  -- Neuron counter for hAddr: cleared at start, +1 after each hValid.
+  h_counter : process (clk)
+  begin
+    if rising_edge(clk) then
+      if reset = '1' or go = '1' then
+        hcnt <= (others => '0');
+      elsif l(6) = '1' then
+        hcnt <= hcnt + 1;
+      end if;
+    end if;
+  end process;
+
+  -- Each stage uses the flag of the row it holds now.
+  ld_p   <= v(1);   -- row data is at the memory output
+  ld_t   <= v(2);   -- row is in p_reg
+  ld_s   <= v(3);   -- row is in t_reg
+  ld_acc <= v(4);   -- row is in rowsum
+  first  <= f(4);   -- that row is row 0 of a neuron
+  ld_h   <= l(5);   -- acc holds a finished neuron
+  hValid <= l(6);   -- h_reg holds that neuron
+  hAddr  <= std_logic_vector(hcnt);
+  h_last <= '1' when l(6) = '1' and hcnt = 127 else '0';
+  
 end behavioral;
