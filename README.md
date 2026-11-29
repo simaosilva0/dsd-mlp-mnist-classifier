@@ -141,10 +141,10 @@ Course materials, as given, are in `materials/`:
 - Not in the repo yet: the course memory generator `gen_mem.py` (named in the headers of the memory
   files). Piece 3 needs it, from the course page, to generate the extreme-case memories.
 
-Current state: `src/` (`circuito`, `control`, `datapath`) and `sim/circuito_tb.vhd` are the
-Lab 2 version B files, copied as the starting point; piece 1 rewrites them (`circuito` becomes
-`mlp`, `circuito_tb` becomes `mlp_tb`). `board/basys3.xdc`
-has the Basys 3 pins for the board top (clock, BTNU, BTNC, SW3..SW0, LD0, 7-segment display).
+Current state (branch `piece1-layer0`): `src/datapath.vhd` and `src/control.vhd` are rewritten
+for layer 0; `src/circuito.vhd` (the MLP top) and `sim/circuito_tb.vhd` are being rewritten from
+the Lab 2 versions. We keep the Lab 2 names: the MLP top entity is **`circuito`** and its
+testbench **`circuito_tb`**. `board/basys3.xdc` has the Basys 3 pins for the board top (clock, BTNU, BTNC, SW3..SW0, LD0, 7-segment display).
 Create the Vivado project by hand in `vivado/` (ignored by git); do not
 commit Vivado project files.
 
@@ -171,15 +171,16 @@ Vivado 2025.2.
    **Untick "Copy sources into project"**, so that edits go to the files git tracks.
 3. **Add Sources → simulation sources:** the testbench(es) in `sim/`, copy unticked.
 4. **Add Sources → constraints:** `board/basys3.xdc`, copy unticked. Only enable it when the board
-   top is the top module (right-click → Disable File while simulating or synthesising `mlp` alone).
-5. **Set as Top:** `mlp` (or the board top for the bitstream); simulation top: the testbench.
+   top is the top module (right-click → Disable File while simulating or synthesising `circuito` alone).
+5. **Set as Top:** `circuito` (or the board top for the bitstream); simulation top: `circuito_tb`.
    Simulation run time: about 200 us for the 16 images.
 6. After `git pull`, new files in `src/` or `sim/` must be added to the project by hand
    (Add Sources again); edited files are picked up automatically.
 
-Note: until the Lab 2 files are rewritten, `circuito.vhd` still refers to the Lab 2 memories
-(`IMemB`, `WMemA`, `OMemC`) and `circuito_tb.vhd` to `mem_data_pkg`, so Vivado will show them as
-missing. That is expected.
+7. Also add `sim/mlp_expected_pkg.vhd` to the simulation sources: `circuito_tb` uses it.
+
+Note: until `circuito_tb.vhd` is rewritten (piece 1, part 8), it still refers to the Lab 2
+`mem_data_pkg`, so Vivado will show it as missing. That is expected.
 
 ## Starting point: what we reuse from Lab 2 (version B)
 
@@ -194,8 +195,8 @@ the same FSMD split:
 | `first`: `acc_op = 0` when a new row starts | Same trick: the accumulator needs no clear state between neurons |
 | Flags `v`, `f`, `l` shifted next to the data | Same; they produce `hValid`/`hAddr`, `first`, the layer-1 update and the end of the run |
 | Address one cycle before its data is needed (synchronous BRAM read) | Same, for IM, WM0 and WM1 |
-| `circuito`: wires control, datapath and memories | Becomes `mlp` with the PDF's ports |
-| `circuito_tb`: compares against a generated package | Becomes `mlp_tb`, same pattern, with `h`, `o` and `result` |
+| `circuito`: wires control, datapath and memories | Same name and role, with the PDF's ports and the Lab 3 memories |
+| `circuito_tb`: compares against a generated package | Same name and pattern, now with `h`, `o` and `result` |
 
 New in Lab 3: 4-bit unsigned pixels (Lab 2: 8-bit signed), 112 operands per read (Lab 2: 4),
 layer 1, argmax, the `start`/`img`/`done` interface with restart, and the board top level.
@@ -211,7 +212,7 @@ decisions are in `control`; `datapath` has no FSM, only registers and operators 
 
 ```
 board_top            (board/board_top.vhd)  debounce BTNU/BTNC, 1-cycle start pulse, 7-segment, LD0
- └─ mlp              (src/mlp.vhd)          ports exactly as the PDF; wiring only
+ └─ circuito         (src/circuito.vhd)     the MLP circuit: ports exactly as the PDF; wiring only
      ├─ control      (src/control.vhd)      the FSM, counters, flag chain: addresses, enables,
      │                                      hValid, hAddr, done
      ├─ datapath     (src/datapath.vhd)     layer 0: 112 multipliers, adder tree, acc, ReLU, h register (hOut)
@@ -222,18 +223,33 @@ board_top            (board/board_top.vhd)  debounce BTNU/BTNC, 1-cycle start pu
      └─ WMem1        (materials/, as given) 10 weights per read,  address m
 ```
 
-`mlp` ports (PDF): `clk`, `reset` (sync, active high), `start`, `img(3:0)` in; `done`,
+`circuito` ports (PDF): `clk`, `reset` (sync, active high), `start`, `img(3:0)` in; `done`,
 `result(3:0)`, `hValid`, `hAddr(6:0)`, `hOut(20:0)` out.
 
 ### Schedule (what the CDFG and the timing diagram in the report show)
 
-- **Layer 0, one WM0 row per cycle.** Each cycle, `control` presents IM row `img & r` and WM0 row
-  `7*m + r` (`r = 0..6`). One cycle later the 112 pixels and 112 weights reach the datapath: 112
-  products → adder tree → row sum (19 bits) → `acc` (22 bits). The 7 row sums of a neuron go into
-  `acc`; `first` restarts it at `r = 0`.
-- **ReLU and `h[m]`.** When the 7th row sum of neuron `m` is in `acc`, ReLU loads the `h` register
-  (21 bits), and `control` pulses `hValid` with `hAddr = m`. At the same edge `acc` starts neuron
-  `m+1` (no lost cycle, as in Lab 2).
+- **Layer 0, one WM0 row per cycle** (as built in piece 1). Each RUN cycle, `control` presents IM
+  row `img & r` and WM0 row `row` (= `7*m + r`). The row then goes through 4 pipeline stages, one
+  register each:
+
+  ```
+  tick:   t          t+1           t+2         t+3           t+4          t+5        t+6
+          address    memory data   P: 112      T: tree       S: tree      A: acc     h_reg
+          (RUN)      → p_reg       products    levels 1-3    levels 4-7   (+ ld_h    (hValid)
+                                   (12b)       → t_reg 14x15b → rowsum 19b  if last row)
+  ```
+
+  The 7 row sums of a neuron go into `acc` (22 bits); `first` makes the adder use 0 instead of
+  `acc` for row 0.
+- **ReLU and `h[m]`.** In the tick after the last row of neuron `m` entered `acc`, `ld_h` loads
+  `h_reg <= ReLU(acc)` (21 bits), and in the same tick `acc` starts neuron `m+1` (`first`), so no
+  cycle is lost (as in Lab 2). One tick later `control` pulses `hValid` with `hAddr = m`.
+- **Control flags.** In the RUN tick of a row, control computes `v0` (valid), `f0` (row 0) and `l0`
+  (row 6) and shifts them one flip-flop per tick: `ld_p = v(1)`, `ld_t = v(2)`, `ld_s = v(3)`,
+  `ld_acc = v(4)`, `first = f(4)`, `ld_h = l(5)`, `hValid = l(6)`. `hAddr` is a counter, +1 after
+  each `hValid`.
+- **Layer-0 timing:** `start` accepted at tick 0, row 0 at tick 1, `h[m]` valid at tick
+  `7m + 13`, `h[127]` at tick 902; with layer 0 only, `done` = 1 from tick 903.
 - **Layer 1, overlapped with layer 0** (the overlap the PDF asks for). WM1 row `m` is read one
   cycle before `h[m]` is ready. Then the 10 products `w1[j][m] * h[m]` are formed in parallel,
   shifted by 5 (division mode, see below) and added into `o[j]`, while layer 0 is already
@@ -307,7 +323,7 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
 | # | Piece | Owner | Target date |
 |---|---|---|---|
 | 0 | Expected values from the SW model (done: memories match the model; model gets 14/16, images 2 and 7 wrong) | Isam | 26-11 |
-| 1 | Layer 0: `control` + `datapath` + `mlp`, checks every `h[m]` | ____ | 03-12 |
+| 1 | Layer 0: `control` + `datapath` + `circuito`, checks every `h[m]` (in progress: datapath and control written, branch `piece1-layer0`) | Isam | 03-12 |
 | 2 | Layer 1, argmax, `done`/`result`: all 16 images | ____ | 07-12 |
 | 3 | Restart and extreme cases | ____ | 10-12 |
 | 4 | Board top and demo | ____ | 12-12 |
@@ -346,11 +362,16 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
 
 > **In short:** the big one. Make the circuit compute the 128 `h` values and prove every one is right in simulation. Everything else builds on this.
 
-- Rewrite `src/control.vhd` (FSM `IDLE/RUN/DRAIN/DONE` for now, row counter 0..895, `r`, `m`,
-  flag chain, `hValid`/`hAddr`), `src/datapath.vhd` (112 lanes, adder tree, `acc`, ReLU, `h`
-  register) and `src/mlp.vhd` (replaces `circuito.vhd`; memories from `materials/`).
-- `sim/mlp_tb.vhd` (from `circuito_tb.vhd`): one `start` on image 0, checks every `h[m]` on
-  `hValid` against piece 0, and the order of `hAddr`; then all 16 images.
+- Written in 8 parts, each explained before it is typed in:
+  1. [x] datapath ports and unpacking the memory rows
+  2. [x] stage P: 112 multipliers
+  3. [x] stages T and S: the adder tree, registered after level 3 and level 7
+  4. [x] stage A: accumulator with `first`, ReLU, `h` register
+  5. [x] control: FSM `IDLE/RUN/DRAIN/DONE`, counters `row` (0..895), `r` (0..6), `img_reg`
+  6. [x] control: flag chain, `hValid`/`hAddr`
+  7. [ ] `src/circuito.vhd`: wires control, datapath, `IMem` and `WMem0` (`result` = 0 until piece 2)
+  8. [ ] `sim/circuito_tb.vhd`: one `start` on image 0, checks every `h[m]` on `hValid` against
+     piece 0 and the order of `hAddr`; then all 16 images
 - First synthesis: LUT/DSP use and timing for 112 lanes, to confirm the lane count early.
 - Done when: all 128 `h` of all 16 images match.
 - PDF: FSMD, number representation, layer 0, `hValid`/`hAddr`/`hOut`.
@@ -361,7 +382,7 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
 
 - Datapath: WM1 data, 10 multiply-shift-accumulate, `o` registers, argmax, `result` register.
   Control: WM1 address, layer-1 update flag, `ARGMAX` state, `done`.
-- `mlp_tb`: checks `o[0..9]` and `result` for the 16 images and prints the number of correct
+- `circuito_tb`: checks `o[0..9]` and `result` for the 16 images and prints the number of correct
   classifications and the latency in cycles.
 - Done when: 16/16 `h`, `o` and `result` match.
 - PDF: overlap of layers, `h`/`o` storage, argmax, testbench report.
@@ -385,7 +406,7 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
 - `board/board_top.vhd`: synchronise and debounce BTNU and BTNC, one-cycle `start` pulse on each
   BTNC press, 7-segment multiplexing with a counter enable (no divided clock: one global clock),
   `img` on AN3, `result` on AN0, `LD0 = done`. Constraints in `board/basys3.xdc`.
-- Can be written in parallel, against the `mlp` ports.
+- Can be written in parallel, against the `circuito` ports.
 - Done when: the 16 images classify correctly on the board, one after the other.
 - PDF: board interface, demonstration.
 
@@ -395,7 +416,7 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
 
 - Implementation at 10 ns: WNS/WHS, critical path, resources (LUT, FF, DSP, BRAM). If timing fails,
   add pipeline registers in layer 0 (or, last resort, a slower derived clock).
-- Post-implementation timing simulation of `mlp_tb` with all 16 images.
+- Post-implementation timing simulation of `circuito_tb` with all 16 images.
 - Done when: timing met, the timing simulation passes, and the numbers for the report are
   recorded (clock period, Fmax, latency, MAC/s, images/s, critical path, resources).
 - PDF: performance, timing simulation, FPGA resources.
@@ -412,16 +433,22 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
 
 ### Interface between `control` and `datapath`
 
-To be fixed in piece 1 and kept up to date here:
+Layer 0 is fixed (as built in piece 1); layer 1 and argmax are still a proposal:
 
-| Signal | Direction | Meaning |
-|---|---|---|
-| `ld_p`, `ld_t`, `ld_acc` | control → datapath | stage enables of layer 0 (valid flags) |
-| `first` | control → datapath | `acc ← row sum` (new neuron) instead of `acc + row sum` |
-| `ld_h` | control → datapath | load the `h` register with ReLU(`acc`) |
-| `ld_o`, `clr_o` | control → datapath | add the 10 layer-1 terms into `o`; clear `o` on `start` |
-| `amax_first`, `amax_step`, `amax_sel(3:0)` | control → datapath | argmax scan |
-| `ld_result` | control → datapath | register the argmax index |
+| Signal | Direction | Meaning | Status |
+|---|---|---|---|
+| `addr_im(6:0)` | control → IMem | `img_reg & r` | built |
+| `addr_wm0(9:0)` | control → WMem0 | `row`, 0..895 | built |
+| `ld_p` = v(1) | control → datapath | memory row is at the memory output: load `p_reg` | built |
+| `ld_t` = v(2) | control → datapath | row is in `p_reg`: load `t_reg` (tree levels 1-3) | built |
+| `ld_s` = v(3) | control → datapath | row is in `t_reg`: load `rowsum` (tree levels 4-7) | built |
+| `ld_acc` = v(4) | control → datapath | row is in `rowsum`: update `acc` | built |
+| `first` = f(4) | control → datapath | that row is row 0: `acc ← 0 + rowsum` | built |
+| `ld_h` = l(5) | control → datapath | `acc` holds a finished neuron: `h_reg ← ReLU(acc)` | built |
+| `hValid` = l(6), `hAddr` = `hcnt` | control → `circuito` port | `h_reg` holds `h[hAddr]` | built |
+| `ld_o`, `clr_o` | control → datapath | add the 10 layer-1 terms into `o`; clear `o` on `start` | piece 2 |
+| `amax_first`, `amax_step`, `amax_sel(3:0)` | control → datapath | argmax scan | piece 2 |
+| `ld_result` | control → datapath | register the argmax index | piece 2 |
 
 Rule: every memory address is generated one cycle before its data is used, and each entity
 documents its latency in cycles in a comment at the top.
