@@ -369,10 +369,23 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
   4. [x] stage A: accumulator with `first`, ReLU, `h` register
   5. [x] control: FSM `IDLE/RUN/DRAIN/DONE`, counters `row` (0..895), `r` (0..6), `img_reg`
   6. [x] control: flag chain, `hValid`/`hAddr`
-  7. [ ] `src/circuito.vhd`: wires control, datapath, `IMem` and `WMem0` (`result` = 0 until piece 2)
-  8. [ ] `sim/circuito_tb.vhd`: one `start` on image 0, checks every `h[m]` on `hValid` against
-     piece 0 and the order of `hAddr`; then all 16 images
-- First synthesis: LUT/DSP use and timing for 112 lanes, to confirm the lane count early.
+  7. [x] `src/circuito.vhd`: wires control, datapath, `IMem` and `WMem0` (`result` = 0 until piece 2)
+  8. [x] `sim/circuito_tb.vhd`: classifies the 16 images back to back and checks every `h[m]`
+     (written; waiting for the first simulation run)
+- **Testbench architecture: two processes.**
+  - `stimulus` drives the inputs: reset, then for each image sets `img`, gives `start` a 1-cycle
+    pulse (inputs change on the falling edge), waits for `done` with a 2000-cycle timeout, checks
+    that 128 `h` came out, and prints the latency. The 16 runs follow each other with no reset in
+    between. At the end it prints `circuito_tb PASSED` or stops with `FAILED`.
+  - `h_monitor` only watches the outputs: on every rising edge with `hValid = 1` it checks that
+    `hAddr` is the next index (0..127 in order) and that `hOut = H_EXP(img)(hAddr)` from
+    `sim/mlp_expected_pkg.vhd`.
+  - The monitor does not assume *when* each `h` appears, so the same testbench keeps working if
+    pipeline stages are added, and in the post-implementation timing simulation. Each process
+    has its own error counter (a signal may have only one driver); `stimulus` adds them up.
+- First synthesis (layer 0 only): 0 errors, 0 critical warnings. 5 589 LUTs (27 %), 1 657 FFs,
+  35 RAMB36, 0 DSPs (the 112 multipliers are in LUTs). Timing not checked yet (no clock
+  constraint while the board `.xdc` is disabled).
 - Done when: all 128 `h` of all 16 images match.
 - PDF: FSMD, number representation, layer 0, `hValid`/`hAddr`/`hOut`.
 
