@@ -324,11 +324,12 @@ Intermediate levels of the adder tree grow by 1 bit per level: 12, 13, 14, 15, 1
 ### Performance target
 
 - WM0 gives one row per cycle and an image needs 896 rows, so **896 cycles is the floor** for
-  any number of multipliers. With pipeline fill, the last layer-1 update and the argmax: about
-  **910 cycles**.
-- The PDF allows 100 MHz or a slower clock, never faster: target **10 ns → about 9.1 us per
-  image, about 110 000 images/s**.
-- Work per image: 128 x 784 + 10 x 128 = **101 632 MAC**, so about **11 GMAC/s** at 910 cycles and 10 ns.
+  any number of multipliers. With pipeline fill, the last layer-1 update and the argmax:
+  **914 cycles, measured in simulation (piece 2)**: 896 rows + 7 pipeline + 1 last `o` update +
+  10 argmax.
+- The PDF allows 100 MHz or a slower clock, never faster: at **10 ns → 9.14 us per image, about
+  109 000 images/s** (if timing is met, piece 5).
+- Work per image: 128 x 784 + 10 x 128 = **101 632 MAC**, so about **11.1 GMAC/s** at 914 cycles and 10 ns.
 - If 112 lanes miss timing or area, fall back to 56 lanes (14 cycles per neuron, about 1 800
   cycles); `LANES` is a generic.
 
@@ -355,7 +356,7 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
 |---|---|---|---|
 | 0 | Expected values from the SW model (done: memories match the model; model gets 14/16, images 2 and 7 wrong) | Isam | 26-11 |
 | 1 | Layer 0: `control` + `datapath` + `circuito`, checks every `h[m]` (**done in simulation**: all 128 `h` of all 16 images match; timing not checked yet; branch `piece1-layer0`) | Isam | 03-12 |
-| 2 | Layer 1, argmax, `done`/`result`: all 16 images | ____ | 07-12 |
+| 2 | Layer 1, argmax, `done`/`result`: all 16 images (**done in simulation**: `h`, `o`, `result` match the model, 14/16 correct, 914 cycles; branch `piece2-layer1`) | Isam | 07-12 |
 | 3 | Restart and extreme cases | ____ | 10-12 |
 | 4 | Board top and demo | ____ | 12-12 |
 | 5 | Implementation, timing, post-implementation timing simulation | ____ | 14-12 |
@@ -436,14 +437,12 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
     (`gen_expected.py` reads the memory file's contents, which are right; the swap happens at the
     macro's output).
   - *For the report:* this is one of the "Vivado surprises" to explain.
-- Done when: all 128 `h` of all 16 images match. **Met in behavioural simulation.** Still to do
-  before merging into `main`: check that each image takes 903 cycles (printed by the testbench).
-  Timing (WNS at 10 ns) is checked in piece 5, once the board `.xdc` is in use.
+- Done when: all 128 `h` of all 16 images match. **Met in behavioural simulation.** Timing (WNS at 10 ns) is checked in piece 5, once the board `.xdc` is in use.
 - PDF: FSMD, number representation, layer 0, `hValid`/`hAddr`/`hOut`.
 
 ### Piece 2: layer 1, argmax, done/result
 
-> **In short:** add the 10 scores and pick the winning digit. Done when the simulation says 16 of 16 pictures are correct.
+> **In short:** add the 10 scores and pick the winning digit. Done when the circuit gives the same answer as the Python model for all 16 pictures (the model itself only gets 14 of them right).
 
 - Decisions (see Architecture): division `shift`; 2 layer-1 stages (Q, O); `clr_o = go`;
   sequential argmax; `result = best_idx`; 10 multipliers; temporary `oValid`/`oAddr`/`oOut` ports.
@@ -453,11 +452,18 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
   3. [x] control, flags: `l` chain to 7 bits, `ld_q = l(6)`, `ld_o = l(7)`, `clr_o = go`, `o_last`
   4. [x] control, `ARGMAX` state: counter `k` 0..9, `amax_*`, `oValid`/`oAddr`, `done`
   5. [x] `circuito`: `WMem1` (address = `hAddr`), new ports, real `result`
-  6. [ ] `circuito_tb`: `o_monitor` (order 0..9, `oOut = O_EXP`), `result = RESULT_EXP`, number of
+  6. [x] `circuito_tb`: `o_monitor` (order 0..9, `oOut = O_EXP`), `result = RESULT_EXP`, number of
      correct classifications vs the drawn digits (the model gets 14/16: images 2 and 7 are misread)
   7. [ ] README, simulation, merge into `main`
 - Parts 1-5 fix the ports, so part 6 can be written by someone else at the same time.
 - Done when: 16/16 `h`, `o` and `result` match the model; latency about 914 cycles.
+  **Met in behavioural simulation:**
+  - all 128 `h`, all 10 `o` and `result` of all 16 images match the model (division `shift`);
+  - 14 of 16 images classified correctly against the drawn digit (images 2 and 7, as the model);
+  - 914 cycles per image = 9.14 us at 10 ns, the same for every image, 16 images back to back
+    with no reset in between.
+  
+  Not checked yet: synthesis with layer 1 (DSP count, WMem1 in LUTs) and timing (piece 5).
 - PDF: overlap of layers, `h`/`o` storage, argmax, testbench report.
 
 ### Piece 3: restart and extreme cases
