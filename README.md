@@ -463,7 +463,27 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
   - 914 cycles per image = 9.14 us at 10 ns, the same for every image, 16 images back to back
     with no reset in between.
   
-  Not checked yet: synthesis with layer 1 (DSP count, WMem1 in LUTs) and timing (piece 5).
+  Timing not checked yet (piece 5).
+- Synthesis with layer 1 and argmax (`circuito` as top), compared with layer 0 alone:
+
+  | Resource | Layer 0 | Layers 0 + 1 + argmax | Available | Use |
+  |---|---|---|---|---|
+  | LUT | 5 589 | 5 331 | 20 800 | 25.6 % |
+  | LUTRAM | | 2 | 9 600 | 0.02 % (flag chain packed into SRL16 shift registers) |
+  | FF | 1 657 | 2 030 | 41 600 | 4.9 % |
+  | BRAM (RAMB36) | 35 | 35 | 50 | 70 % (IM 7 + WM0 28) |
+  | DSP48E1 | 0 | 10 | 90 | 11.1 % (the 10 layer-1 multipliers) |
+  | IO | | 77 | 106 | 72.6 % (only because `circuito` is the top) |
+  | BUFG | | 1 | 32 | 3.1 % (one global clock) |
+
+  - **10 DSPs, no new BRAM:** the layer-1 multipliers went into DSPs and WMem1 into LUTs, as planned.
+  - **Only +373 FFs**, less than the ~590 of `q_reg` + `o_reg` + `best_val`/`best_idx`. Probably
+    `q_reg` (10 x 24) was absorbed into the DSPs' own internal registers; check the "DSP Report"
+    in the synthesis log in piece 5.
+  - **LUTs went down a little (-258)**, not up: layer 1 uses DSPs, not LUTs. Look at why in piece 5
+    if it matters for the report.
+  - **IO 77 of 106** comes from the testbench ports (`hOut`, `oOut`, ...) becoming pins. With
+    `board_top` as the top it drops to about 20. Implementation (piece 5) must use `board_top`.
 - PDF: overlap of layers, `h`/`o` storage, argmax, testbench report.
 
 ### Piece 3: restart and extreme cases
