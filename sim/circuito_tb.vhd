@@ -1,10 +1,12 @@
 -------------------------------------------------------------------------------
--- Testbench of circuito (piece 1: layer 0).
--- Classifies the 16 images back to back (no reset in between) and checks
--- every h[m] on hValid against the software model (mlp_expected_pkg):
--- the value, and that hAddr comes out in order 0..127.
+-- Testbench of circuito (pieces 1 and 2).
+-- Classifies the 16 images back to back (no reset in between) and checks,
+-- against the software model (mlp_expected_pkg):
+--   h_monitor  every h[m] on hValid: value, and hAddr in order 0..127
+--   o_monitor  every o[j] on oValid: value, and oAddr in order 0..9
+--   stimulus   after done: 128 h and 10 o seen, result = RESULT_EXP
+-- Reports the number of correct classifications (result = digit drawn).
 -- Does not assume any latency: it waits for done (timeout 2000 cycles).
--- result and o are checked from piece 2 on.
 -------------------------------------------------------------------------------
 library ieee;
 use ieee.std_logic_1164.all;
@@ -29,11 +31,16 @@ architecture behavior of circuito_tb is
   signal hValid : std_logic;
   signal hAddr  : std_logic_vector(6 downto 0);
   signal hOut   : std_logic_vector(20 downto 0);
+  signal oValid : std_logic;
+  signal oAddr  : std_logic_vector(3 downto 0);
+  signal oOut   : std_logic_vector(30 downto 0);
 
   -- shared between stimulus and monitor
   signal cur_img  : integer range 0 to NUM_IMAGES - 1 := 0;   -- image being classified
   signal h_count  : integer := 0;                             -- h values seen in this run
   signal h_errors : integer := 0;                             -- errors found by the monitor
+  signal o_count  : integer := 0;                             -- o values seen in this run
+  signal o_errors : integer := 0;                             -- errors found by o_monitor
   signal sim_end  : boolean := false;
 
   constant TIMEOUT : integer := 2000;     -- cycles
@@ -52,7 +59,10 @@ begin
       result => result,
       hValid => hValid,
       hAddr  => hAddr,
-      hOut   => hOut);
+      hOut   => hOut,
+      oValid => oValid,
+      oAddr  => oAddr,
+      oOut   => oOut);
 
   -- Clock: runs until the stimulus says the simulation is over.
   clk_process : process
@@ -90,15 +100,41 @@ begin
     end if;
   end process;
 
+    -- Monitor: checks every o[j] when oValid = 1 (during the argmax scan).
+  o_monitor : process (clk)
+    variable j : integer;
+  begin
+    if rising_edge(clk) then
+      if start = '1' then
+        o_count <= 0;                                -- new run
+      elsif oValid = '1' then
+        j := to_integer(unsigned(oAddr));
+        if j > 9 or j /= o_count then
+          report "img " & integer'image(cur_img) & ": oAddr = " & integer'image(j)
+            & ", expected " & integer'image(o_count) & " (wrong order)" severity error;
+          o_errors <= o_errors + 1;
+        elsif to_integer(signed(oOut)) /= O_EXP(cur_img)(j) then
+          report "img " & integer'image(cur_img) & ": o[" & integer'image(j) & "] = "
+            & integer'image(to_integer(signed(oOut))) & ", expected "
+            & integer'image(O_EXP(cur_img)(j)) severity error;
+          o_errors <= o_errors + 1;
+        end if;
+        o_count <= o_count + 1;
+      end if;
+    end if;
+  end process;
+
   -- Stimulus: reset, then classify the 16 images one after the other.
   stimulus : process
     variable run_errors : integer := 0;
+    variable correct    : integer := 0;   -- result = digit actually drawn
     variable latency    : integer := 0;
     variable total      : integer;
 
-    -- One classification: start pulse, wait for done, check the number of h.
+    -- One classification: start pulse, wait for done, check counts and result.
     procedure classify(n : integer) is
       variable cycles : integer := 0;
+      variable r      : integer;
     begin
       wait until falling_edge(clk);              -- change inputs away from the clock edge
       img     <= std_logic_vector(to_unsigned(n, 4));
@@ -114,14 +150,32 @@ begin
           report "img " & integer'image(n) & ": timeout, done never went high" severity failure;
         end if;
       end loop;
+
       if h_count /= 128 then
         report "img " & integer'image(n) & ": " & integer'image(h_count)
           & " h values, expected 128" severity error;
         run_errors := run_errors + 1;
       end if;
+      if o_count /= 10 then
+        report "img " & integer'image(n) & ": " & integer'image(o_count)
+          & " o values, expected 10" severity error;
+        run_errors := run_errors + 1;
+      end if;
+
+      r := to_integer(unsigned(result));
+      if r /= RESULT_EXP(n) then
+        report "img " & integer'image(n) & ": result = " & integer'image(r)
+          & ", model says " & integer'image(RESULT_EXP(n)) severity error;
+        run_errors := run_errors + 1;
+      end if;
+      if r = TRUE_DIGIT(n) then
+        correct := correct + 1;
+      end if;
+
       latency := cycles;
-      report "img " & integer'image(n) & ": done after " & integer'image(cycles)
-        & " cycles, " & integer'image(h_count) & " h checked";
+      report "img " & integer'image(n) & ": result " & integer'image(r)
+        & " (model " & integer'image(RESULT_EXP(n)) & ", drawn " & integer'image(TRUE_DIGIT(n))
+        & "), done after " & integer'image(cycles) & " cycles";
     end procedure;
 
   begin
@@ -140,10 +194,12 @@ begin
 
     -- summary
     wait until falling_edge(clk);
-    total := h_errors + run_errors;
+    total := h_errors + o_errors + run_errors;
+    report integer'image(correct) & " of " & integer'image(NUM_IMAGES)
+      & " images classified correctly (vs the drawn digit)";
     if total = 0 then
-      report "circuito_tb PASSED (layer 0): 16 images x 128 h match the model, latency "
-        & integer'image(latency) & " cycles = "
+      report "circuito_tb PASSED: all h, o and result match the model (division "
+        & DIV_MODE & "), latency " & integer'image(latency) & " cycles = "
         & integer'image(latency * (CLK_PERIOD / 1 ps) / 1000) & " ns at "
         & integer'image(CLK_PERIOD / 1 ps) & " ps clock";
     else
@@ -152,5 +208,5 @@ begin
     sim_end <= true;
     wait;
   end process;
-
+  
 end behavior;

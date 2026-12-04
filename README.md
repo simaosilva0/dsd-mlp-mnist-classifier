@@ -216,8 +216,8 @@ board_top            (board/board_top.vhd)  debounce BTNU/BTNC, 1-cycle start pu
      ├─ control      (src/control.vhd)      the FSM, counters, flag chain: addresses, enables,
      │                                      hValid, hAddr, done
      ├─ datapath     (src/datapath.vhd)     layer 0: 112 multipliers, adder tree, acc, ReLU, h register (hOut)
-     │                                      layer 1: 10 x (w1 * h >> 5) + o[j]
-     │                                      argmax:  result register
+     │                                      layer 1: q_reg = 10 x (w1 * h >> 5), then o[j] += q_reg[j]
+     │                                      argmax:  best_val, best_idx (= result), oOut mux
      ├─ IMem         (materials/, as given) 112 pixels per read,  address 8*img + r = img & r(2:0)
      │                                      (32-bit halves of each bank swapped back in circuito: im_fix)
      ├─ WMem0        (materials/, as given) 112 weights per read, address 7*m + r (a counter 0..895)
@@ -226,6 +226,13 @@ board_top            (board/board_top.vhd)  debounce BTNU/BTNC, 1-cycle start pu
 
 `circuito` ports (PDF): `clk`, `reset` (sync, active high), `start`, `img(3:0)` in; `done`,
 `result(3:0)`, `hValid`, `hAddr(6:0)`, `hOut(20:0)` out.
+
+**Extra ports, for now (piece 2):** `oValid`, `oAddr(3:0)`, `oOut(30:0)`. The PDF wants the
+testbench to compare `o` as well as `h` and `result`, but its port list has nothing for `o`. These
+three ports show `o[0..9]` one per tick during the argmax scan, the same way `hValid`/`hAddr`/`hOut`
+show `h`. They cost almost no hardware, because the scan reads `o[k]` through a mux anyway, and
+they still work in the post-implementation timing simulation (piece 5). They are temporary: we
+decide before the report whether to keep them.
 
 ### Schedule (what the CDFG and the timing diagram in the report show)
 
@@ -251,17 +258,35 @@ board_top            (board/board_top.vhd)  debounce BTNU/BTNC, 1-cycle start pu
   each `hValid`.
 - **Layer-0 timing:** `start` accepted at tick 0, row 0 at tick 1, `h[m]` valid at tick
   `7m + 13`, `h[127]` at tick 902; with layer 0 only, `done` = 1 from tick 903.
-- **Layer 1, overlapped with layer 0** (the overlap the PDF asks for). WM1 row `m` is read one
-  cycle before `h[m]` is ready. Then the 10 products `w1[j][m] * h[m]` are formed in parallel,
-  shifted by 5 (division mode, see below) and added into `o[j]`, while layer 0 is already
-  computing neuron `m+1`. Layer 1 needs 1 to 2 cycles per neuron; a neuron takes 7, so layer 1
-  never stalls layer 0.
-- **Argmax.** After the last `o` update (`h[127]`), a sequential scan of `o[1..9]` against the
-  current maximum, strict `>`, so the first maximum wins a tie (9 cycles). Then `result` is
-  registered and `done` = 1.
+- **Layer 1, overlapped with layer 0** (the overlap the PDF asks for). Each `h[m]` is used the
+  tick it comes out, while layer 0 is already computing neuron `m+1`. A new `h` arrives every 7
+  ticks, so layer 1 never makes layer 0 wait. Two stages:
+  - **Q** (`ld_q = l(6)`, the `hValid` tick): `q_reg[j] <= (w1[j][m] * h[m]) >> 5`, 10 in parallel.
+  - **O** (`ld_o = l(7)`, one tick later): `o[j] <= o[j] + q_reg[j]`.
+  
+  Why two stages and not one: in one tick the signal would go through the multiplier *and* the
+  31-bit adder. Splitting them halves the longest path, which helps at 10 ns, and costs nothing
+  because there are 7 ticks between two `h` values (it adds 1 tick to the latency).
+- **WM1 address = `hcnt`** (the counter behind `hAddr`), no new counter. `hcnt` becomes `m` about
+  7 ticks before `h[m]` comes out, so WM1 row `m` is ready at its output by the `hValid` tick.
+- **Clearing `o`:** `clr_o = go`, so `o` is cleared when a `start` is accepted. After `done`, `o`
+  keeps its final values.
+- **Argmax, after the last `o` update:** a sequential scan with one comparator. Tick k=0:
+  `best <= o[0]`, `best_idx <= 0`. Ticks k=1..9: if `o[k] > best` (strict `>`, so the first
+  maximum wins a tie, as in the PDF pseudocode) then `best <= o[k]`, `best_idx <= k`.
+  `result = best_idx` directly: it only changes during the scan, while `done` = 0.
 - **FSM:** `IDLE → RUN → DRAIN → ARGMAX → DONE`. `start` in `IDLE` or `DONE` latches `img`, clears
   `o` and `done`, and enters `RUN`; `start` during a run is ignored. `RUN` lasts 896 cycles (one row
-  per cycle); `DRAIN` waits for the pipeline and the last layer-1 update.
+  per cycle); `DRAIN` waits for the pipeline and the last layer-1 update; `ARGMAX` lasts 10.
+- **End of a classification:**
+
+  | Tick | What happens |
+  |---|---|
+  | 902 | `hValid` for `h[127]`; `q_reg` loads its 10 products |
+  | 903 | last update of `o` |
+  | 904 | ARGMAX k=0: `best <= o[0]` (`oValid`, `oAddr` = 0) |
+  | 905 .. 913 | ARGMAX k=1..9: compare `o[k]` with `best` |
+  | 914 | DONE: `done` = 1, `result` is final |
 
 ### Number representation (minimum bits, no loss of precision)
 
@@ -286,30 +311,36 @@ Intermediate levels of the adder tree grow by 1 bit per level: 12, 13, 14, 15, 1
   `hOut`.
 - **`o`: ten 31-bit registers (310 FFs), no memory.** All ten are updated in the same cycle, which
   a single-port memory could not do; they are cleared on each accepted `start`.
-- **Argmax: sequential, one comparator, 9 cycles.** Costs 9 of about 910 cycles (1 %), with one
-  31-bit comparator and a 10:1 mux on registers that already exist. A comparator tree would save
-  about 5 cycles for 9 comparators; if we use one, each comparator must keep the lower index on
-  equality.
+- **Argmax: sequential, one comparator, 10 cycles (decided).** Costs 10 of about 914 cycles
+  (1 %), with one 31-bit comparator and a 10:1 mux on registers that already exist. The same mux
+  drives `oOut`, so checking `o` in the testbench is almost free. A comparator tree would save
+  about 6 cycles but needs 9 comparators, each keeping the lower index on equality.
+- **`result`: no extra register.** `result` is the argmax register `best_idx`, which only
+  changes during the scan, while `done` = 0.
+- **Layer-1 multipliers: 10 in parallel (decided).** One per digit, about 1 DSP48E1 each (90 on the
+  chip, layer 0 uses none). The alternative is to share 2 multipliers over 5 ticks (there are 7
+  ticks per `h`): it saves 8 DSPs we don't need, but adds a 10:1 weight mux and a sequencer.
 
 ### Performance target
 
 - WM0 gives one row per cycle and an image needs 896 rows, so **896 cycles is the floor** for
-  any number of multipliers. With pipeline fill, the last layer-1 update and the argmax: about
-  **910 cycles**.
-- The PDF allows 100 MHz or a slower clock, never faster: target **10 ns → about 9.1 us per
-  image, about 110 000 images/s**.
-- Work per image: 128 x 784 + 10 x 128 = **101 632 MAC**, so about **11 GMAC/s** at 910 cycles and 10 ns.
+  any number of multipliers. With pipeline fill, the last layer-1 update and the argmax:
+  **914 cycles, measured in simulation (piece 2)**: 896 rows + 7 pipeline + 1 last `o` update +
+  10 argmax.
+- The PDF allows 100 MHz or a slower clock, never faster: at **10 ns → 9.14 us per image, about
+  109 000 images/s** (if timing is met, piece 5).
+- Work per image: 128 x 784 + 10 x 128 = **101 632 MAC**, so about **11.1 GMAC/s** at 914 cycles and 10 ns.
 - If 112 lanes miss timing or area, fall back to 56 lanes (14 cycles per neuron, about 1 800
   cycles); `LANES` is a generic.
 
 ### Open decisions
 
-- **Division by 32 (ask the professor first).** The PDF writes `(w1*h)/32` per product (C:
-  truncation toward zero); the Python model defaults to `shift` (`>> 5`, toward minus infinity).
-  They give different `o` for negative products, and the testbench compares `o`. Until there is
-  an answer we use `shift`, the model default and the cheapest (drop 5 bits); `trunc` adds 31 to
-  negative products before the shift. `sum` (one `>> 5` at the end, 36-bit accumulator) is exact
-  but not the per-product formula in the PDF.
+- **Division by 32: `shift` (decided).** `(w1*h) >> 5` on each product: the hardware just keeps
+  bits 28..5 of the product, so it costs nothing. It is the Python model's default, so `o` matches
+  `mlp_expected_pkg`. For the report: the PDF pseudocode writes `(w1*h)/32`, which in C truncates
+  toward zero; `shift` rounds toward minus infinity, so `o` can differ by a few units for negative
+  products (same classification on all 16 images). `trunc` would add 31 to negative products
+  before the shift (10 more adders); `sum` (one `>> 5` at the end) needs a 36-bit `o`.
 - **Pipeline depth of layer 0** (register after the products, then every 2 or 3 tree levels; a
   register on the memory data if needed). Fixed by the timing results of piece 5. Each stage costs
   1 cycle out of about 910.
@@ -325,7 +356,7 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
 |---|---|---|---|
 | 0 | Expected values from the SW model (done: memories match the model; model gets 14/16, images 2 and 7 wrong) | Isam | 26-11 |
 | 1 | Layer 0: `control` + `datapath` + `circuito`, checks every `h[m]` (**done in simulation**: all 128 `h` of all 16 images match; timing not checked yet; branch `piece1-layer0`) | Isam | 03-12 |
-| 2 | Layer 1, argmax, `done`/`result`: all 16 images | ____ | 07-12 |
+| 2 | Layer 1, argmax, `done`/`result`: all 16 images (**done in simulation**: `h`, `o`, `result` match the model, 14/16 correct, 914 cycles; branch `piece2-layer1`) | Isam | 07-12 |
 | 3 | Restart and extreme cases | ____ | 10-12 |
 | 4 | Board top and demo | ____ | 12-12 |
 | 5 | Implementation, timing, post-implementation timing simulation | ____ | 14-12 |
@@ -406,20 +437,33 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
     (`gen_expected.py` reads the memory file's contents, which are right; the swap happens at the
     macro's output).
   - *For the report:* this is one of the "Vivado surprises" to explain.
-- Done when: all 128 `h` of all 16 images match. **Met in behavioural simulation.** Still to do
-  before merging into `main`: check that each image takes 903 cycles (printed by the testbench).
-  Timing (WNS at 10 ns) is checked in piece 5, once the board `.xdc` is in use.
+- Done when: all 128 `h` of all 16 images match. **Met in behavioural simulation.** Timing (WNS at 10 ns) is checked in piece 5, once the board `.xdc` is in use.
 - PDF: FSMD, number representation, layer 0, `hValid`/`hAddr`/`hOut`.
 
 ### Piece 2: layer 1, argmax, done/result
 
-> **In short:** add the 10 scores and pick the winning digit. Done when the simulation says 16 of 16 pictures are correct.
+> **In short:** add the 10 scores and pick the winning digit. Done when the circuit gives the same answer as the Python model for all 16 pictures (the model itself only gets 14 of them right).
 
-- Datapath: WM1 data, 10 multiply-shift-accumulate, `o` registers, argmax, `result` register.
-  Control: WM1 address, layer-1 update flag, `ARGMAX` state, `done`.
-- `circuito_tb`: checks `o[0..9]` and `result` for the 16 images and prints the number of correct
-  classifications and the latency in cycles.
-- Done when: 16/16 `h`, `o` and `result` match.
+- Decisions (see Architecture): division `shift`; 2 layer-1 stages (Q, O); `clr_o = go`;
+  sequential argmax; `result = best_idx`; 10 multipliers; temporary `oValid`/`oAddr`/`oOut` ports.
+- Parts (branch `piece2-layer1`):
+  1. [x] datapath, layer 1: `wm1_data`, `ld_q`, `ld_o`, `clr_o`; `q_reg` (10 x 24b), `o_reg` (10 x 31b)
+  2. [x] datapath, argmax: `amax_first`, `amax_step`, `amax_sel`; `best_val`, `best_idx`; `oOut`, `result`
+  3. [x] control, flags: `l` chain to 7 bits, `ld_q = l(6)`, `ld_o = l(7)`, `clr_o = go`, `o_last`
+  4. [x] control, `ARGMAX` state: counter `k` 0..9, `amax_*`, `oValid`/`oAddr`, `done`
+  5. [x] `circuito`: `WMem1` (address = `hAddr`), new ports, real `result`
+  6. [x] `circuito_tb`: `o_monitor` (order 0..9, `oOut = O_EXP`), `result = RESULT_EXP`, number of
+     correct classifications vs the drawn digits (the model gets 14/16: images 2 and 7 are misread)
+  7. [ ] README, simulation, merge into `main`
+- Parts 1-5 fix the ports, so part 6 can be written by someone else at the same time.
+- Done when: 16/16 `h`, `o` and `result` match the model; latency about 914 cycles.
+  **Met in behavioural simulation:**
+  - all 128 `h`, all 10 `o` and `result` of all 16 images match the model (division `shift`);
+  - 14 of 16 images classified correctly against the drawn digit (images 2 and 7, as the model);
+  - 914 cycles per image = 9.14 us at 10 ns, the same for every image, 16 images back to back
+    with no reset in between.
+  
+  Not checked yet: synthesis with layer 1 (DSP count, WMem1 in LUTs) and timing (piece 5).
 - PDF: overlap of layers, `h`/`o` storage, argmax, testbench report.
 
 ### Piece 3: restart and extreme cases
@@ -468,7 +512,7 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
 
 ### Interface between `control` and `datapath`
 
-Layer 0 is fixed (as built in piece 1); layer 1 and argmax are still a proposal:
+Layer 0 is fixed (as built in piece 1); layer 1 and argmax are decided (piece 2):
 
 | Signal | Direction | Meaning | Status |
 |---|---|---|---|
@@ -481,9 +525,13 @@ Layer 0 is fixed (as built in piece 1); layer 1 and argmax are still a proposal:
 | `first` = f(4) | control → datapath | that row is row 0: `acc ← 0 + rowsum` | built |
 | `ld_h` = l(5) | control → datapath | `acc` holds a finished neuron: `h_reg ← ReLU(acc)` | built |
 | `hValid` = l(6), `hAddr` = `hcnt` | control → `circuito` port | `h_reg` holds `h[hAddr]` | built |
-| `ld_o`, `clr_o` | control → datapath | add the 10 layer-1 terms into `o`; clear `o` on `start` | piece 2 |
-| `amax_first`, `amax_step`, `amax_sel(3:0)` | control → datapath | argmax scan | piece 2 |
-| `ld_result` | control → datapath | register the argmax index | piece 2 |
+| `hAddr` = `hcnt` | control → WMem1 address | WM1 row `m` | piece 2 |
+| `ld_q` = l(6) | control → datapath | `h_reg` holds `h[m]`: `q_reg[j] <= (w1[j][m] * h) >> 5` | piece 2 |
+| `ld_o` = l(7) | control → datapath | `o[j] <= o[j] + q_reg[j]` | piece 2 |
+| `clr_o` = `go` | control → datapath | clear `o` when `start` is accepted | piece 2 |
+| `amax_first`, `amax_step`, `amax_sel(3:0)` = `k` | control → datapath | argmax scan, tick k=0 / k=1..9 | piece 2 |
+| `oValid` = ARGMAX, `oAddr` = `k` | control → `circuito` port (temporary) | `oOut` holds `o[oAddr]` | piece 2 |
+| `oOut` = `o[amax_sel]`, `result` = `best_idx` | datapath → `circuito` port | | piece 2 |
 
 Rule: every memory address is generated one cycle before its data is used, and each entity
 documents its latency in cycles in a comment at the top.
@@ -495,7 +543,8 @@ documents its latency in cycles in a comment at the top.
 
 ## Risks
 
-- **Division mode**: settle it with the professor before piece 2.
+- **Division mode**: we use `shift`. If the professor insists on the C `/32` (`trunc`), change the
+  Q stage (add 31 to negative products before the shift) and rerun `gen_expected.py --mode trunc`.
 - **Timing**: 112 lanes means a 7-level adder tree and wide fan-out from 35 BRAMs. The given
   BRAMs have no output register (about 2.5 ns clock-to-out), so plan the registers after the
   products from the start.
