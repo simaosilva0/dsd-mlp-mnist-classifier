@@ -1,8 +1,9 @@
 -------------------------------------------------------------------------------
 -- Control unit of the MLP: the only FSM of the design.
 -- Layer 0 (piece 1): row counters, IM/WM0 addresses, stage enables, hValid.
+-- Layer 1 (piece 2): ld_q, ld_o, clr_o. WM1 address = hAddr (wired in circuito).
 --
--- FSM (4 states):  IDLE --start--> RUN --row 895--> DRAIN --h[127] out--> DONE
+-- FSM (4 states):  IDLE --start--> RUN --row 895--> DRAIN --last o update--> DONE
 --                  DONE --start--> RUN   (new classification, no reset needed)
 --   start is accepted only in IDLE or DONE (go); it latches img and clears
 --   the counters. done = 1 only in DONE.
@@ -16,10 +17,11 @@
 -- neuron) and l0 (row 6) are computed, then shifted one flip-flop per tick so
 -- each arrives at a datapath stage together with its row:
 --   ld_p = v(1)  ld_t = v(2)  ld_s = v(3)  ld_acc = v(4)  first = f(4)
---   ld_h = l(5)  hValid = l(6)
+--   ld_h = l(5)  hValid = ld_q = l(6)  ld_o = l(7)    clr_o = go
+--   o_last = h_last delayed 1 tick (the last o update, tick 903)
 --
 -- Timing: start accepted at tick 0, row 0 presented at tick 1, h[m] valid at
--- tick 7m + 13, h[127] at tick 902, done = 1 from tick 903.
+-- tick 7m + 13, h[127] at tick 902, last o update at tick 903, done = 1 from 904.
 -------------------------------------------------------------------------------
 library ieee;
 use ieee.std_logic_1164.all;
@@ -44,7 +46,11 @@ entity control is
     -- outputs of the MLP
     hValid   : out std_logic;
     hAddr    : out std_logic_vector(6 downto 0);
-    done     : out std_logic
+    done     : out std_logic;
+    -- layer 1 (piece 2)
+    ld_q     : out std_logic;   -- layer 1 stage Q: q <= (w1 * h) >> 5
+    ld_o     : out std_logic;   -- layer 1 stage O: o <= o + q
+    clr_o    : out std_logic    -- clear o (start accepted)
     );
 end control;
 
@@ -60,13 +66,14 @@ architecture behavioral of control is
   signal go       : std_logic;   -- a start that is accepted
   signal last_row : std_logic;   -- RUN is presenting row 895 (the last one)
   signal h_last   : std_logic;   -- h[127] is out: the pipeline is empty (part 6)
+  signal o_last   : std_logic := '0';   -- last o update (h[127]'s terms): one tick after h_last
 
   -- flags computed when a row's address is presented (RUN tick) ...
   signal v0, f0, l0 : std_logic;
   -- ... and delayed one flip-flop per tick, so they arrive with their row
   signal v : std_logic_vector(1 to 4) := (others => '0');   -- valid row
   signal f : std_logic_vector(1 to 4) := (others => '0');   -- first row of a neuron
-  signal l : std_logic_vector(1 to 6) := (others => '0');   -- last row of a neuron
+  signal l : std_logic_vector(1 to 7) := (others => '0');   -- last row of a neuron
 
   signal hcnt : unsigned(6 downto 0) := (others => '0');    -- index of the next h to come out
 
@@ -89,7 +96,7 @@ begin
   end process;
 
   -- FSM next state
-  next_state_logic : process (state, go, last_row, h_last)
+  next_state_logic : process (state, go, last_row, o_last)
   begin
     case state is
       when S_IDLE =>
@@ -97,7 +104,7 @@ begin
       when S_RUN =>
         if last_row = '1' then next_state <= S_DRAIN; else next_state <= S_RUN; end if;
       when S_DRAIN =>
-        if h_last = '1' then next_state <= S_DONE; else next_state <= S_DRAIN; end if;
+        if o_last = '1' then next_state <= S_DONE; else next_state <= S_DRAIN; end if;
       when S_DONE =>
         if go = '1' then next_state <= S_RUN; else next_state <= S_DONE; end if;
     end case;
@@ -142,13 +149,15 @@ begin
   begin
     if rising_edge(clk) then
       if reset = '1' then
-        v <= (others => '0');
-        f <= (others => '0');
-        l <= (others => '0');
+        v      <= (others => '0');
+        f      <= (others => '0');
+        l      <= (others => '0');
+        o_last <= '0';
       else
-        v <= v0 & v(1 to 3);
-        f <= f0 & f(1 to 3);
-        l <= l0 & l(1 to 5);
+        v      <= v0 & v(1 to 3);
+        f      <= f0 & f(1 to 3);
+        l      <= l0 & l(1 to 6);
+        o_last <= h_last;
       end if;
     end if;
   end process;
@@ -175,5 +184,8 @@ begin
   hValid <= l(6);   -- h_reg holds that neuron
   hAddr  <= std_logic_vector(hcnt);
   h_last <= '1' when l(6) = '1' and hcnt = 127 else '0';
+  ld_q   <= l(6);   -- h_reg holds h[m], WM1 outputs row m
+  ld_o   <= l(7);   -- q_reg holds h[m]'s 10 terms
+  clr_o  <= go;     -- new classification: o starts from 0
   
 end behavioral;
