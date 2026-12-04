@@ -451,7 +451,7 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
   1. [x] datapath, layer 1: `wm1_data`, `ld_q`, `ld_o`, `clr_o`; `q_reg` (10 x 24b), `o_reg` (10 x 31b)
   2. [x] datapath, argmax: `amax_first`, `amax_step`, `amax_sel`; `best_val`, `best_idx`; `oOut`, `result`
   3. [x] control, flags: `l` chain to 7 bits, `ld_q = l(6)`, `ld_o = l(7)`, `clr_o = go`, `o_last`
-  4. [ ] control, `ARGMAX` state: counter `k` 0..9, `amax_*`, `oValid`/`oAddr`, `done`
+  4. [x] control, `ARGMAX` state: counter `k` 0..9, `amax_*`, `oValid`/`oAddr`, `done`
   5. [ ] `circuito`: `WMem1` (address = `hAddr`), new ports, real `result`
   6. [ ] `circuito_tb`: `o_monitor` (order 0..9, `oOut = O_EXP`), `result = RESULT_EXP`, number of
      correct classifications vs the drawn digits (the model gets 14/16: images 2 and 7 are misread)

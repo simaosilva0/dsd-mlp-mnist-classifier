@@ -2,8 +2,10 @@
 -- Control unit of the MLP: the only FSM of the design.
 -- Layer 0 (piece 1): row counters, IM/WM0 addresses, stage enables, hValid.
 -- Layer 1 (piece 2): ld_q, ld_o, clr_o. WM1 address = hAddr (wired in circuito).
+-- Argmax (piece 2): ARGMAX state, counter k, amax_first/amax_step/amax_sel, oValid/oAddr.
 --
--- FSM (4 states):  IDLE --start--> RUN --row 895--> DRAIN --last o update--> DONE
+-- FSM (5 states):  IDLE --start--> RUN --row 895--> DRAIN --last o update-->
+--                  ARGMAX --k = 9--> DONE
 --                  DONE --start--> RUN   (new classification, no reset needed)
 --   start is accepted only in IDLE or DONE (go); it latches img and clears
 --   the counters. done = 1 only in DONE.
@@ -11,7 +13,8 @@
 -- Counters (no multipliers):
 --   row  0..895, +1 per RUN tick  -> WM0 address (= 7*m + r)
 --   r    0..6, row in the neuron  -> IM address img_reg & r (= 8*img + r)
---   hcnt 0..127, +1 per hValid    -> hAddr
+--   hcnt 0..127, +1 per hValid    -> hAddr (and WM1 address)
+--   k    0..9, +1 per ARGMAX tick -> amax_sel, oAddr (0 outside ARGMAX)
 --
 -- Flag chain: in the RUN tick that presents a row, v0 (valid), f0 (row 0 of a
 -- neuron) and l0 (row 6) are computed, then shifted one flip-flop per tick so
@@ -21,7 +24,8 @@
 --   o_last = h_last delayed 1 tick (the last o update, tick 903)
 --
 -- Timing: start accepted at tick 0, row 0 presented at tick 1, h[m] valid at
--- tick 7m + 13, h[127] at tick 902, last o update at tick 903, done = 1 from 904.
+-- tick 7m + 13, h[127] at tick 902, last o update at tick 903, ARGMAX at ticks
+-- 904 (k=0) .. 913 (k=9), done = 1 from tick 914.
 -------------------------------------------------------------------------------
 library ieee;
 use ieee.std_logic_1164.all;
@@ -50,13 +54,20 @@ entity control is
     -- layer 1 (piece 2)
     ld_q     : out std_logic;   -- layer 1 stage Q: q <= (w1 * h) >> 5
     ld_o     : out std_logic;   -- layer 1 stage O: o <= o + q
-    clr_o    : out std_logic    -- clear o (start accepted)
+    clr_o    : out std_logic;   -- clear o (start accepted)
+    -- argmax (piece 2)
+    amax_first : out std_logic;                      -- ARGMAX tick k=0: best <= o[0]
+    amax_step  : out std_logic;                      -- ARGMAX ticks k=1..9: compare o[k]
+    amax_sel   : out std_logic_vector(3 downto 0);   -- k
+    -- o for the testbench (temporary)
+    oValid     : out std_logic;                      -- oOut holds o[oAddr]
+    oAddr      : out std_logic_vector(3 downto 0)    -- k
     );
 end control;
 
 architecture behavioral of control is
 
-  type state_t is (S_IDLE, S_RUN, S_DRAIN, S_DONE);
+  type state_t is (S_IDLE, S_RUN, S_DRAIN, S_ARGMAX, S_DONE);
   signal state, next_state : state_t := S_IDLE;
 
   signal img_reg : unsigned(3 downto 0) := (others => '0');   -- image latched at start
@@ -67,6 +78,8 @@ architecture behavioral of control is
   signal last_row : std_logic;   -- RUN is presenting row 895 (the last one)
   signal h_last   : std_logic;   -- h[127] is out: the pipeline is empty (part 6)
   signal o_last   : std_logic := '0';   -- last o update (h[127]'s terms): one tick after h_last
+  signal k         : unsigned(3 downto 0) := (others => '0');   -- argmax index, 0..9
+  signal amax_last : std_logic;                                 -- ARGMAX at k = 9
 
   -- flags computed when a row's address is presented (RUN tick) ...
   signal v0, f0, l0 : std_logic;
@@ -76,6 +89,7 @@ architecture behavioral of control is
   signal l : std_logic_vector(1 to 7) := (others => '0');   -- last row of a neuron
 
   signal hcnt : unsigned(6 downto 0) := (others => '0');    -- index of the next h to come out
+
 
 begin
 
@@ -96,7 +110,7 @@ begin
   end process;
 
   -- FSM next state
-  next_state_logic : process (state, go, last_row, o_last)
+  next_state_logic : process (state, go, last_row, o_last, amax_last)
   begin
     case state is
       when S_IDLE =>
@@ -104,7 +118,9 @@ begin
       when S_RUN =>
         if last_row = '1' then next_state <= S_DRAIN; else next_state <= S_RUN; end if;
       when S_DRAIN =>
-        if o_last = '1' then next_state <= S_DONE; else next_state <= S_DRAIN; end if;
+        if o_last = '1' then next_state <= S_ARGMAX; else next_state <= S_DRAIN; end if;
+      when S_ARGMAX =>
+        if amax_last = '1' then next_state <= S_DONE; else next_state <= S_ARGMAX; end if;
       when S_DONE =>
         if go = '1' then next_state <= S_RUN; else next_state <= S_DONE; end if;
     end case;
@@ -174,6 +190,20 @@ begin
     end if;
   end process;
 
+    -- Argmax counter: 0 outside ARGMAX, +1 per ARGMAX tick (0..9).
+  amax_counter : process (clk)
+  begin
+    if rising_edge(clk) then
+      if reset = '1' or state /= S_ARGMAX then
+        k <= (others => '0');
+      else
+        k <= k + 1;
+      end if;
+    end if;
+  end process;
+
+  amax_last <= '1' when state = S_ARGMAX and k = 9 else '0';
+
   -- Each stage uses the flag of the row it holds now.
   ld_p   <= v(1);   -- row data is at the memory output
   ld_t   <= v(2);   -- row is in p_reg
@@ -187,5 +217,10 @@ begin
   ld_q   <= l(6);   -- h_reg holds h[m], WM1 outputs row m
   ld_o   <= l(7);   -- q_reg holds h[m]'s 10 terms
   clr_o  <= go;     -- new classification: o starts from 0
+  amax_first <= '1' when state = S_ARGMAX and k = 0  else '0';
+  amax_step  <= '1' when state = S_ARGMAX and k /= 0 else '0';
+  amax_sel   <= std_logic_vector(k);
+  oValid     <= '1' when state = S_ARGMAX else '0';
+  oAddr      <= std_logic_vector(k);
   
 end behavioral;
