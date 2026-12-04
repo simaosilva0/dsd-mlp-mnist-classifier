@@ -4,6 +4,109 @@ Digital System Design (Projecto de Sistemas Digitais), MEEC 2026/27, lab project
 Target: Basys 3 board (Artix-7 xc7a35tcpg236-1), Vivado 2025.2.
 Team of three: Isam Abbasi (122334), Simão Gomes Silva (110486), Simão Manuel Miranda Silveira (110049).
 
+## Status and next steps
+
+**Deadlines:** board demo (testing lab) **17-12-2026 16:00** · report **23-12-2026 23:59**.
+
+| # | Piece | Status | Owner | Target |
+|---|---|---|---|---|
+| 0 | Expected values from the SW model | Done | Isam | 26-11 |
+| 1 | Layer 0 (the 128 `h`) | Done in simulation | Isam | 03-12 |
+| 2 | Layer 1, argmax, `done`/`result` | Done in simulation | Isam | 07-12 |
+| 3 | [Restart and extreme cases](#piece-3-restart-and-extreme-cases) | **Next** | ____ | 10-12 |
+| 4 | [Board top and demo](#piece-4-board-top) | **Next, in parallel with 3** | ____ | 12-12 |
+| 5 | [Implementation and timing](#piece-5-implementation-and-timing) | After 4 | ____ | 14-12 |
+| 6 | [Report (11 pages)](#piece-6-report-11-pages) | Diagrams can start now | all | 23-12 |
+
+**Where we are (on `main`):**
+- The circuit classifies all 16 images in simulation and agrees with the Python model on every
+  value: all 128 `h`, all 10 `o` and `result`, for every image.
+- 14 of 16 are classified correctly (images 2 and 7 are wrong, the model gets them wrong too).
+- **914 clock cycles per image**, 9.14 us at 100 MHz.
+- Synthesis: 5 331 LUT, 2 030 FF, 35 BRAM, 10 DSP. Details in [Finished pieces](#finished-pieces-details).
+- **Not done yet:** never run on the board, timing at 10 ns never checked, extreme cases not tested.
+
+**How to pick up a piece:**
+1. `git pull` on `main`. In Vivado, add any file that is new since your last pull by hand (Add
+   Sources, "copy" unticked). Piece 2 added `materials/WMem1.vhd`.
+2. Put your name in the table above.
+3. Make a branch: `git checkout -b piece3-extreme` (or `piece4-board`, ...). Commit there.
+4. Before pushing, run the behavioural simulation of `circuito_tb` (`run all`). It must still end
+   with `circuito_tb PASSED`.
+5. When the piece's "done when" is met, merge it into `main` and update this table.
+
+### Piece 3: restart and extreme cases
+
+> **In short:** try to break it: press start twice, reset in the middle, use huge or negative numbers, make two digits tie. The professor explicitly asks for these tests.
+
+- [ ] Testbench: `start` while a classification is running is ignored (`done` stays 0, the
+  final `result` is unchanged).
+- [ ] Testbench: `reset` in the middle of a run, then a new `start`: correct result.
+- [ ] Testbench: `done` = 0 from `start` until `result` is final, then 1 until the next `start`.
+- [ ] Testbench: the same image twice in a row gives the same result. (Different images back to
+  back without reset already pass: `circuito_tb` does all 16 that way.)
+- [ ] Extreme memories (needs `gen_mem.py` from the course page, not in the repo yet):
+  - maximum accumulation: pixels 15, weights 127;
+  - minimum: pixels 15, weights -128 (every `acc` negative, so ReLU makes every `h` = 0);
+  - a tie in argmax (two equal maximum `o`: the lower index must win);
+  - `o` at its extremes (31 bits).
+
+  Expected values: extend `scripts/gen_expected.py` to read other memory files.
+- Done when: all of the above pass in simulation.
+- PDF: "extreme cases", "each time BTNC is pressed ... without the need for a reset".
+
+### Piece 4: board top
+
+> **In short:** the part you can touch: buttons, switches, the display and the LED. Can start right now: it only needs the ports of `circuito`.
+
+- [ ] `board/board_top.vhd`, with the port names used in `board/basys3.xdc` (`clk`, `btnU`, `btnC`,
+  `sw`, `led0`, `seg`, `dp`, `an`).
+- [ ] BTNU → `reset`, BTNC → `start`: synchronise both buttons (2 flip-flops), debounce BTNC
+  (about 10 ms at 100 MHz), and make **one** 1-cycle `start` pulse per press.
+- [ ] `SW3..SW0` → `img`.
+- [ ] 7-segment display: `img` on the leftmost digit (AN3), `result` on the rightmost (AN0), the
+  other two off. Multiplex with a counter that gives an *enable* pulse, **not** a divided clock
+  (one global clock). Segments and anodes are active low. Decide how to show images 10..15 (hex
+  A..F is simplest).
+- [ ] `LD0` = `done`.
+- [ ] Instantiate `circuito`. Leave the testbench ports (`hValid`, `hAddr`, `hOut`, `oValid`,
+  `oAddr`, `oOut`) unconnected (`open`).
+- [ ] Set `board_top` as the top, enable `board/basys3.xdc`, generate the bitstream, and classify
+  the 16 images on the board one after the other.
+- Done when: the 16 images classify on the board as in simulation (14 right, images 2 and 7 give
+  9 and 8).
+- PDF: board interface (Figure 5), demonstration.
+
+### Piece 5: implementation and timing
+
+> **In short:** make sure the real chip is fast enough at 100 MHz, and measure the numbers the report needs.
+
+- [ ] Implementation with `board_top` as the top and the board `.xdc` (clock 10 ns). Record WNS,
+  WHS and the critical path.
+- [ ] If WNS < 0: add pipeline registers in layer 0 (each costs 1 cycle of latency). Last resort:
+  a slower clock derived from the 100 MHz one.
+- [ ] Post-implementation timing simulation of `circuito_tb` with all 16 images.
+- [ ] Resources after implementation (LUT, FF, BRAM, DSP).
+- [ ] Look into the open questions from synthesis: the DSP report (was `q_reg` absorbed into the
+  DSPs?), why LUTs went down with layer 1, the ~177 cells inside each IM bank.
+- Done when: timing met, the timing simulation passes, and the report numbers are recorded: clock
+  period, Fmax, latency, MAC/s, images/s, critical path, resources.
+- PDF: performance, timing simulation, FPGA resources.
+
+### Piece 6: report (11 pages)
+
+> **In short:** write it up. Max 11 pages. Everyone writes the part they built.
+
+- Block diagrams of the architecture and the datapath, with the number and size of registers,
+  muxes and operators.
+- FSM state diagram (5 states: IDLE, RUN, DRAIN, ARGMAX, DONE).
+- CDFG and schedule (the tick tables in [Architecture](#architecture-fsmd) are the starting point).
+- Number representation (table already in [Architecture](#number-representation-minimum-bits-no-loss-of-precision)).
+- `h`/`o`/argmax storage, with the reasons.
+- Verification, resources, clock and Fmax, latency, MAC/s, images/s, critical path.
+- References: course memories, SW model, memory generator, Lab 2, any borrowed code.
+- Diagrams can start now: pieces 1 and 2 are fixed.
+
 ## Start here (2-minute read)
 
 **What we're building.** A circuit on the Basys 3 that looks at a 28x28 picture of a handwritten
@@ -19,7 +122,7 @@ the right.
 3. **Answer:** the digit with the biggest score wins (the first one, if there's a tie).
 
 **Why it's fast.** The weight memory hands us 112 weights per clock tick, so we do 112
-multiplications at once. One picture takes about 900 ticks, about 9 microseconds.
+multiplications at once. One picture takes 914 ticks, about 9 microseconds.
 
 **What's already decided.** The design is one "brain" file (`control.vhd`, decides *when*
 things happen) and one "muscle" file (`datapath.vhd`, does the maths). The professor requires
@@ -27,10 +130,7 @@ this split. We start from our Lab 2 code, which already works this way.
 
 **What to do now.**
 1. Set up Vivado: see [Setting up the Vivado project](#setting-up-the-vivado-project).
-2. Read the [work plan](#work-plan-in-pieces) and put your name on a piece.
-
-**The only open question:** how to "divide by 32" for negative numbers. We ask the professor
-(see [Open decisions](#open-decisions)).
+2. Pick a piece in [Status and next steps](#status-and-next-steps) and put your name on it.
 
 Words you don't know (FSMD, BRAM, lane, CDFG, WNS...)? See the [glossary](#glossary) at the end.
 
@@ -347,20 +447,35 @@ Intermediate levels of the adder tree grow by 1 bit per level: 12, 13, 14, 15, 1
 - **Layer-1 multipliers:** 10 in parallel (one DSP48E1 each, 90 available) by default; 2 shared
   would also fit in 7 cycles but needs a mux and a sequencer.
 
-## Work plan, in pieces
+### Interface between `control` and `datapath`
 
-Each piece is small, ends with something we can simulate in Vivado, and maps to items of the PDF
-checklist above. Do them in order; pieces 4 and 6 can run in parallel with the others.
+Layer 0 is fixed (as built in piece 1); layer 1 and argmax are decided (piece 2):
 
-| # | Piece | Owner | Target date |
+| Signal | Direction | Meaning | Status |
 |---|---|---|---|
-| 0 | Expected values from the SW model (done: memories match the model; model gets 14/16, images 2 and 7 wrong) | Isam | 26-11 |
-| 1 | Layer 0: `control` + `datapath` + `circuito`, checks every `h[m]` (**done in simulation**: all 128 `h` of all 16 images match; timing not checked yet; branch `piece1-layer0`) | Isam | 03-12 |
-| 2 | Layer 1, argmax, `done`/`result`: all 16 images (**done in simulation**: `h`, `o`, `result` match the model, 14/16 correct, 914 cycles; branch `piece2-layer1`) | Isam | 07-12 |
-| 3 | Restart and extreme cases | ____ | 10-12 |
-| 4 | Board top and demo | ____ | 12-12 |
-| 5 | Implementation, timing, post-implementation timing simulation | ____ | 14-12 |
-| 6 | Report | all | 23-12 |
+| `addr_im(6:0)` | control → IMem | `img_reg & r` | built |
+| `addr_wm0(9:0)` | control → WMem0 | `row`, 0..895 | built |
+| `ld_p` = v(1) | control → datapath | memory row is at the memory output: load `p_reg` | built |
+| `ld_t` = v(2) | control → datapath | row is in `p_reg`: load `t_reg` (tree levels 1-3) | built |
+| `ld_s` = v(3) | control → datapath | row is in `t_reg`: load `rowsum` (tree levels 4-7) | built |
+| `ld_acc` = v(4) | control → datapath | row is in `rowsum`: update `acc` | built |
+| `first` = f(4) | control → datapath | that row is row 0: `acc ← 0 + rowsum` | built |
+| `ld_h` = l(5) | control → datapath | `acc` holds a finished neuron: `h_reg ← ReLU(acc)` | built |
+| `hValid` = l(6), `hAddr` = `hcnt` | control → `circuito` port | `h_reg` holds `h[hAddr]` | built |
+| `hAddr` = `hcnt` | control → WMem1 address | WM1 row `m` | piece 2 |
+| `ld_q` = l(6) | control → datapath | `h_reg` holds `h[m]`: `q_reg[j] <= (w1[j][m] * h) >> 5` | piece 2 |
+| `ld_o` = l(7) | control → datapath | `o[j] <= o[j] + q_reg[j]` | piece 2 |
+| `clr_o` = `go` | control → datapath | clear `o` when `start` is accepted | piece 2 |
+| `amax_first`, `amax_step`, `amax_sel(3:0)` = `k` | control → datapath | argmax scan, tick k=0 / k=1..9 | piece 2 |
+| `oValid` = ARGMAX, `oAddr` = `k` | control → `circuito` port (temporary) | `oOut` holds `o[oAddr]` | piece 2 |
+| `oOut` = `o[amax_sel]`, `result` = `best_idx` | datapath → `circuito` port | | piece 2 |
+
+Rule: every memory address is generated one cycle before its data is used, and each entity
+documents its latency in cycles in a comment at the top.
+
+## Finished pieces (details)
+
+What was built in each finished piece, how it was tested, and what we found. Useful for the report.
 
 ### Piece 0: expected values
 
@@ -454,7 +569,7 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
   5. [x] `circuito`: `WMem1` (address = `hAddr`), new ports, real `result`
   6. [x] `circuito_tb`: `o_monitor` (order 0..9, `oOut = O_EXP`), `result = RESULT_EXP`, number of
      correct classifications vs the drawn digits (the model gets 14/16: images 2 and 7 are misread)
-  7. [ ] README, simulation, merge into `main`
+  7. [x] README, simulation, merge into `main`
 - Parts 1-5 fix the ports, so part 6 can be written by someone else at the same time.
 - Done when: 16/16 `h`, `o` and `result` match the model; latency about 914 cycles.
   **Met in behavioural simulation:**
@@ -485,81 +600,6 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
   - **IO 77 of 106** comes from the testbench ports (`hOut`, `oOut`, ...) becoming pins. With
     `board_top` as the top it drops to about 20. Implementation (piece 5) must use `board_top`.
 - PDF: overlap of layers, `h`/`o` storage, argmax, testbench report.
-
-### Piece 3: restart and extreme cases
-
-> **In short:** try to break it: press start twice, reset in the middle, use huge or negative numbers, make two digits tie. The professor explicitly asks for these tests.
-
-- Testbench: a second `start` without reset (same and different `img`), `start` during a run
-  (ignored), `reset` in the middle of a run, `done` low while running.
-- Extreme memory sets (needs `gen_mem.py` from the course page): maximum accumulation (pixels 15,
-  weights 127), minimum (pixels 15, weights -128) → ReLU of negatives, ties in argmax, `o` at its
-  extremes. Expected values from piece 0's script.
-- Done when: all sets pass.
-- PDF: "extreme cases", "each time BTNC is pressed ... without the need for a reset".
-
-### Piece 4: board top
-
-> **In short:** the part you can touch: buttons, switches, the display and the LED. Can be done in parallel by someone not working on pieces 1 and 2.
-
-- `board/board_top.vhd`: synchronise and debounce BTNU and BTNC, one-cycle `start` pulse on each
-  BTNC press, 7-segment multiplexing with a counter enable (no divided clock: one global clock),
-  `img` on AN3, `result` on AN0, `LD0 = done`. Constraints in `board/basys3.xdc`.
-- Can be written in parallel, against the `circuito` ports.
-- Done when: the 16 images classify correctly on the board, one after the other.
-- PDF: board interface, demonstration.
-
-### Piece 5: implementation and timing
-
-> **In short:** make sure the real chip is fast enough at 100 MHz, and measure the numbers the report needs.
-
-- Implementation at 10 ns: WNS/WHS, critical path, resources (LUT, FF, DSP, BRAM). If timing fails,
-  add pipeline registers in layer 0 (or, last resort, a slower derived clock).
-- Post-implementation timing simulation of `circuito_tb` with all 16 images.
-- Done when: timing met, the timing simulation passes, and the numbers for the report are
-  recorded (clock period, Fmax, latency, MAC/s, images/s, critical path, resources).
-- PDF: performance, timing simulation, FPGA resources.
-
-### Piece 6: report (11 pages)
-
-> **In short:** write it up. Max 11 pages. Everyone writes the part they built.
-
-- Architecture and datapath block diagrams with the number and size of registers, muxes and
-  operators; FSM state diagram; CDFG and schedule; number representation; `h`/`o`/argmax
-  justification; verification; resources; clock and Fmax; latency, MAC/s, images/s; critical
-  path; references (course memories, SW model, memory generator, Lab 2, any borrowed code).
-- Diagrams can start as soon as piece 1 is done.
-
-### Interface between `control` and `datapath`
-
-Layer 0 is fixed (as built in piece 1); layer 1 and argmax are decided (piece 2):
-
-| Signal | Direction | Meaning | Status |
-|---|---|---|---|
-| `addr_im(6:0)` | control → IMem | `img_reg & r` | built |
-| `addr_wm0(9:0)` | control → WMem0 | `row`, 0..895 | built |
-| `ld_p` = v(1) | control → datapath | memory row is at the memory output: load `p_reg` | built |
-| `ld_t` = v(2) | control → datapath | row is in `p_reg`: load `t_reg` (tree levels 1-3) | built |
-| `ld_s` = v(3) | control → datapath | row is in `t_reg`: load `rowsum` (tree levels 4-7) | built |
-| `ld_acc` = v(4) | control → datapath | row is in `rowsum`: update `acc` | built |
-| `first` = f(4) | control → datapath | that row is row 0: `acc ← 0 + rowsum` | built |
-| `ld_h` = l(5) | control → datapath | `acc` holds a finished neuron: `h_reg ← ReLU(acc)` | built |
-| `hValid` = l(6), `hAddr` = `hcnt` | control → `circuito` port | `h_reg` holds `h[hAddr]` | built |
-| `hAddr` = `hcnt` | control → WMem1 address | WM1 row `m` | piece 2 |
-| `ld_q` = l(6) | control → datapath | `h_reg` holds `h[m]`: `q_reg[j] <= (w1[j][m] * h) >> 5` | piece 2 |
-| `ld_o` = l(7) | control → datapath | `o[j] <= o[j] + q_reg[j]` | piece 2 |
-| `clr_o` = `go` | control → datapath | clear `o` when `start` is accepted | piece 2 |
-| `amax_first`, `amax_step`, `amax_sel(3:0)` = `k` | control → datapath | argmax scan, tick k=0 / k=1..9 | piece 2 |
-| `oValid` = ARGMAX, `oAddr` = `k` | control → `circuito` port (temporary) | `oOut` holds `o[oAddr]` | piece 2 |
-| `oOut` = `o[amax_sel]`, `result` = `best_idx` | datapath → `circuito` port | | piece 2 |
-
-Rule: every memory address is generated one cycle before its data is used, and each entity
-documents its latency in cycles in a comment at the top.
-
-## Deadlines
-
-- Testing lab (board demo): **17-12-2026 16:00**
-- Report delivery: **23-12-2026 23:59**
 
 ## Risks
 
