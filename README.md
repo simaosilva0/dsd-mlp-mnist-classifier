@@ -449,7 +449,7 @@ checklist above. Do them in order; pieces 4 and 6 can run in parallel with the o
   sequential argmax; `result = best_idx`; 10 multipliers; temporary `oValid`/`oAddr`/`oOut` ports.
 - Parts (branch `piece2-layer1`):
   1. [x] datapath, layer 1: `wm1_data`, `ld_q`, `ld_o`, `clr_o`; `q_reg` (10 x 24b), `o_reg` (10 x 31b)
-  2. [ ] datapath, argmax: `amax_first`, `amax_step`, `amax_sel`; `best_val`, `best_idx`; `oOut`, `result`
+  2. [x] datapath, argmax: `amax_first`, `amax_step`, `amax_sel`; `best_val`, `best_idx`; `oOut`, `result`
   3. [ ] control, flags: `l` chain to 7 bits, `ld_q = l(6)`, `ld_o = l(7)`, `clr_o = go`, `o_last`
   4. [ ] control, `ARGMAX` state: counter `k` 0..9, `amax_*`, `oValid`/`oAddr`, `done`
   5. [ ] `circuito`: `WMem1` (address = `hAddr`), new ports, real `result`

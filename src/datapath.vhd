@@ -1,5 +1,5 @@
 -------------------------------------------------------------------------------
--- Datapath of the MLP: layer 0 (piece 1) and layer 1 (piece 2). Argmax: piece 2, next.
+-- Datapath of the MLP: layer 0 (piece 1), layer 1 and argmax (piece 2).
 -- Only registers and operators; every decision comes from control.
 --
 -- One memory row (112 pixels from IM, 112 weights from WM0) goes in per clock
@@ -17,6 +17,11 @@
 --   Q  (ld_q, the hValid tick)  q_reg[j] <= (w1[j][m] * h[m]) >> 5    10 x 24b
 --   O  (ld_o, one tick later)   o_reg[j] <= o_reg[j] + q_reg[j]        10 x 31b
 -- o is cleared by clr_o (start accepted). ">> 5" = division by 32, mode 'shift'.
+--
+-- Argmax, sequential, one comparator (control gives k = amax_sel, 0..9):
+--   k=0 (amax_first)   best_val <= o[0], best_idx <= 0
+--   k=1..9 (amax_step) if o[k] > best_val: best_val <= o[k], best_idx <= k
+-- Strict ">" keeps the first maximum on a tie. result = best_idx, oOut = o[k].
 --
 -- Latency: memory data -> p_reg 1 clock, -> t_reg 2, -> rowsum 3, -> acc 4.
 -- Bit widths are the minimum for no loss of precision (see README).
@@ -45,7 +50,13 @@ entity datapath is
     wm1_data : in  std_logic_vector(79 downto 0);   -- 10 weights x 8 bits: w1[j][m] in bits 8j+7..8j
     ld_q     : in  std_logic;   -- h_reg holds h[m]: q[j] <= (w1[j][m] * h[m]) >> 5
     ld_o     : in  std_logic;   -- q holds neuron m's terms: o[j] <= o[j] + q[j]
-    clr_o    : in  std_logic    -- start accepted: o[j] <= 0
+    clr_o    : in  std_logic;   -- start accepted: o[j] <= 0
+    -- argmax (piece 2)
+    amax_first : in  std_logic;                     -- scan tick k=0: best <= o[0]
+    amax_step  : in  std_logic;                     -- scan ticks k=1..9: keep o[k] if bigger
+    amax_sel   : in  std_logic_vector(3 downto 0);  -- k: which o is read this tick
+    oOut       : out std_logic_vector(30 downto 0); -- o[amax_sel] (testbench, temporary)
+    result     : out std_logic_vector(3 downto 0)   -- index of the first maximum
     );
 end datapath;
 
@@ -103,6 +114,11 @@ architecture behavioral of datapath is
   -- stage O: the 10 scores (31 bits)
   type o_array_t is array (0 to 9) of signed(30 downto 0);
   signal o_reg : o_array_t := (others => (others => '0'));
+
+  -- argmax
+  signal o_sel    : signed(30 downto 0);                       -- o[amax_sel] (10:1 mux)
+  signal best_val : signed(30 downto 0) := (others => '0');    -- biggest o seen so far
+  signal best_idx : unsigned(3 downto 0) := (others => '0');   -- its index (= result)
 
 begin
 
@@ -233,5 +249,27 @@ begin
       end if;
     end if;
   end process;
+
+  -- Argmax: 10:1 mux that picks o[k]. Indexes above 9 don't exist: give 0 instead.
+  o_sel <= o_reg(to_integer(unsigned(amax_sel))) when unsigned(amax_sel) <= 9
+           else (others => '0');
+
+  -- Sequential scan, one comparator. Strict ">": on a tie the old (lower) index stays,
+  -- so the first maximum wins, as in the PDF pseudocode.
+  argmax : process (clk)
+  begin
+    if rising_edge(clk) then
+      if amax_first = '1' then
+        best_val <= o_sel;
+        best_idx <= unsigned(amax_sel);
+      elsif amax_step = '1' and o_sel > best_val then
+        best_val <= o_sel;
+        best_idx <= unsigned(amax_sel);
+      end if;
+    end if;
+  end process;
+
+  oOut   <= std_logic_vector(o_sel);
+  result <= std_logic_vector(best_idx);
 
   end behavioral;
