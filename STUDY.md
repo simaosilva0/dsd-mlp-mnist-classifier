@@ -8,8 +8,10 @@ Notes for the demo, the report and the exam.
 4. [Layer 1 and argmax](#4-layer-1-and-argmax)
 5. [The top level: circuito](#5-the-top-level-circuito)
 6. [The testbench](#6-the-testbench)
-7. [Simulating without Vivado](#7-simulating-without-vivado)
-8. [Common mistakes](#common-mistakes)
+7. [Extreme-case memory sets](#7-extreme-case-memory-sets)
+8. [The board top](#8-the-board-top)
+9. [Simulating without Vivado](#9-simulating-without-vivado)
+10. [Common mistakes](#common-mistakes)
 
 ## 1. The problem, the numbers and the bit widths
 
@@ -219,7 +221,83 @@ Decisions:
   leaving DONE fails the `done` check (`done still 1 after start`).
 - **The "14 of 16" report comes before the restart tests**, so the extra runs are not counted.
 
-## 7. Simulating without Vivado
+## 7. Extreme-case memory sets
+
+`scripts/gen_extreme.py` writes 5 memory sets into `mems/<set>/`, each with its expected values;
+`./run_sets.sh` runs `circuito_tb` on the course memories and on every set.
+
+### Theory
+- **Why the course images are not enough.** The course weights are small (w0 between -32 and 15,
+  w1 between -32 and 40), so the real sums stay far from the limits the bit widths were chosen
+  for (section 1): image 0's largest `acc` is 1 708, against a possible 1 493 520. A register one bit
+  too narrow, or a `>=` where `>` belongs, gives the same results on all 16 course images. Only
+  inputs built to reach the limits can show those bugs.
+- **What each set reaches:**
+
+  | Set | Built so that | Checks |
+  |---|---|---|
+  | `maxacc` | all w0 = 127, image 0 all 15; w1 rows 0/1 all -128/127 | `acc`, `h` max (1 493 520); `o` min/max (-764 682 240, 758 708 096); all-zero image: ten-way tie |
+  | `minacc` | all w0 = -128, image 0 all 15 | `acc` min (-1 505 280); ReLU of negatives: every `h` = 0, result 0 |
+  | `tie` | w1 rows 3 and 7 equal and largest | `o[3] = o[7]` is the maximum, result must be 3 |
+  | `edge` | single pixels/weights at lanes 0 and 111, pixels 0, 111, 112, 783 | each pixel meets its own weight; `acc` = +1, -1, 0 |
+  | `random` | everything random over the full ranges | general case |
+
+### Decisions
+- **Our own generator instead of the course `gen_mem.py`.** It was not available. The generator
+  copies each course file line by line and only replaces the data, so Vivado reads the new files
+  exactly like the course ones. Given the course images and weights, it reproduces the three course
+  files exactly, which shows the format is right.
+- **Expected values from the course model.** `gen_extreme.py` uses `run_model` from
+  `gen_expected.py` (the course `layer1`), and reads its own files back with Isam's
+  `check_memories`, which is separate code: if the writer put a weight in the wrong place, the
+  check would fail.
+- **Each set checks its own purpose** (`check_purpose`): if a change ever stopped `maxacc` from
+  reaching the maximum, the script stops instead of writing a set that tests nothing.
+- **Proof that they matter.** A `>=` in the argmax passes the course images and fails `tie`. A
+  21-bit `acc` passes the course images and fails `maxacc` and `minacc`.
+- **`run_sets.sh` switches sets by rewriting `sim_sources.txt`** during the run and restoring it
+  at the end, so the committed file always points at the course memories.
+
+## 8. The board top
+
+`board/board_top.vhd` connects `circuito` to the Basys 3; `board/btn_pulse.vhd` turns a button
+press into one start pulse. `sim/board_top_tb.vhd` tests both.
+
+### Theory
+- **Metastability.** A button or switch can change at any moment, also just at a clock edge. The
+  flip-flop that samples it can then take longer than normal to settle on 0 or 1. A second
+  flip-flop after it (a 2-flip-flop synchroniser) gives that settling a whole clock period, so the
+  rest of the circuit only sees clean values.
+- **Bounce.** A mechanical button opens and closes several times for a few milliseconds when
+  pressed or released. Without debounce, one press is many presses (the test without debounce saw
+  9 start pulses). `btn_pulse` accepts a new value only after 1 000 000 equal cycles (10 ms).
+- **Edge detection.** `pulse = stable and not stable_d` is 1 only in the clock where the
+  debounced button goes from 0 to 1, so holding the button down starts one classification only.
+- **Multiplexed display.** The four digits share the segment lines, so only one is lit at a time.
+  A free-running counter's top bit selects AN3 or AN0, each for 2^17 clocks (1.3 ms). That is fast
+  enough that the eye sees both at once.
+
+### Decisions
+- **No divided clock.** The PDF asks for one global clock, so the counter bit is a select signal
+  for a mux, and every register still runs on the 100 MHz clock.
+- **BTNU is synchronised but not debounced.** A bouncing reset only resets the circuit a few more
+  times, which does no harm.
+- **AN0 is off while `done` = 0.** After a reset there is no result yet, and during a run the
+  result changes during the argmax scan; showing it would display a meaningless digit.
+- **AN3 shows the switches as they are now**, as the PDF says ("the selected image"). If the
+  switches move after a classification, the left digit changes while the right one still shows the
+  old result; LD0 stays on until the next press.
+- **Images 10..15 as A..F**, the usual hex digits.
+- **Generics for the testbench.** `DEBOUNCE` and `REFRESH_BITS` are 1 000 000 and 17 on the board
+  and 20 and 3 in `board_top_tb`, so the simulation takes 30 us instead of seconds.
+- **The testbench counts pulses with a second `btn_pulse`** on the same button, because VHDL-93
+  cannot look inside `board_top` from the testbench. It checks one 1-clock pulse per bouncy press,
+  LD0, the digit on AN3 and AN0 for three images with no reset, and that BTNU turns LD0 and AN0
+  off.
+- **Not tested here:** the real board (piece 4 is only done when the 16 images classify on it)
+  and Vivado synthesis. GHDL synthesis of `board_top` finds no errors and no latches.
+
+## 9. Simulating without Vivado
 
 `scripts/gen_ghdl_mems.py` writes `ghdl/IMem_ghdl.vhd` and `ghdl/WMem0_ghdl.vhd`;
 `sim_sources.txt` tells `sim.sh` to compile them instead of the course files.

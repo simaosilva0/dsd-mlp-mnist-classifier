@@ -2,4 +2,5 @@
 ghdl/*.vhd
 materials/WMem1.vhd
 src/*.vhd
+board/*.vhd
 sim/*.vhd

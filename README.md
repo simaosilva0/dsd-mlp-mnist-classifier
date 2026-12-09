@@ -13,18 +13,20 @@ Team of three: Isam Abbasi (122334), Simão Gomes Silva (110486), Simão Manuel 
 | 0 | Expected values from the SW model | Done | Isam | 26-11 |
 | 1 | Layer 0 (the 128 `h`) | Done in simulation | Isam | 03-12 |
 | 2 | Layer 1, argmax, `done`/`result` | Done in simulation | Isam | 07-12 |
-| 3 | [Restart and extreme cases](#piece-3-restart-and-extreme-cases) | **In progress** (branch `piece3-extreme`) | Simão Gomes Silva | 10-12 |
-| 4 | [Board top and demo](#piece-4-board-top) | **Next, in parallel with 3** | ____ | 12-12 |
-| 5 | [Implementation and timing](#piece-5-implementation-and-timing) | After 4 | ____ | 14-12 |
+| 3 | [Restart and extreme cases](#piece-3-restart-and-extreme-cases) | Done in simulation (branch `piece3-extreme`) | Simão Gomes Silva | 10-12 |
+| 4 | [Board top and demo](#piece-4-board-top) | Done in simulation, **to test on the board** (branch `piece3-extreme`) | Simão Gomes Silva | 12-12 |
+| 5 | [Implementation and timing](#piece-5-implementation-and-timing) | **Next** | ____ | 14-12 |
 | 6 | [Report (11 pages)](#piece-6-report-11-pages) | Diagrams can start now | all | 23-12 |
 
-**Where we are (on `main`):**
+**Where we are** (pieces 0 to 2 on `main`, pieces 3 and 4 on branch `piece3-extreme`):
 - The circuit classifies all 16 images in simulation and agrees with the Python model on every
   value: all 128 `h`, all 10 `o` and `result`, for every image.
 - 14 of 16 are classified correctly (images 2 and 7 are wrong, the model gets them wrong too).
 - **914 clock cycles per image**, 9.14 us at 100 MHz.
 - Synthesis: 5 331 LUT, 2 030 FF, 35 BRAM, 10 DSP. Details in [Finished pieces](#finished-pieces-details).
-- **Not done yet:** never run on the board, timing at 10 ns never checked, extreme cases not tested.
+- Restart tests and 5 extreme-case memory sets pass (piece 3); `board_top` passes its testbench
+  (piece 4). Both checked in GHDL; see [Simulating without Vivado](#simulating-without-vivado-ghdl).
+- **Not done yet:** never run on the board, timing at 10 ns never checked.
 
 **How to pick up a piece:**
 1. `git pull` on `main`. In Vivado, add any file that is new since your last pull by hand (Add
@@ -50,13 +52,25 @@ Team of three: Isam Abbasi (122334), Simão Gomes Silva (110486), Simão Manuel 
   `done` drops right after `start` and that the latency equals the previous run's. Checked by
   breaking `control` on purpose: accepting `start` during a run, ignoring `reset` in the FSM and
   never leaving DONE each make the testbench fail.
-- [ ] Extreme memories (needs `gen_mem.py` from the course page, not in the repo yet):
-  - maximum accumulation: pixels 15, weights 127;
-  - minimum: pixels 15, weights -128 (every `acc` negative, so ReLU makes every `h` = 0);
-  - a tie in argmax (two equal maximum `o`: the lower index must win);
-  - `o` at its extremes (31 bits).
+- [x] Extreme memories: `scripts/gen_extreme.py` writes 5 sets into `mems/<set>/` (the three
+  memory files in the course format, plus GHDL models and expected values in `mems/<set>/sim/`):
+  - `maxacc`: all w0 = 127, image 0 all pixels 15: `acc` and `h` at their maximum (1 493 520),
+    w1 rows 0 and 1 all -128 / all 127: `o` at its minimum and maximum (-764 682 240 and
+    758 708 096); image 1 all pixels 0: all `o` = 0, a tie of ten, result 0;
+  - `minacc`: all w0 = -128, image 0 all pixels 15: `acc` at its minimum (-1 505 280); every
+    `acc` negative, so ReLU makes every `h` = 0 and every result 0;
+  - `tie`: w1 rows 3 and 7 equal and largest: `o[3] = o[7]` is the maximum, result must be 3;
+  - `edge`: single pixels and weights at the lane and row edges (lanes 0 and 111, pixels 0, 111,
+    112, 783), `acc` = +1, -1 and exactly 0;
+  - `random`: everything random over the full ranges.
 
-  Expected values: extend `scripts/gen_expected.py` to read other memory files.
+  We wrote our own generator instead of the course `gen_mem.py`: it copies the course files and
+  only replaces the data, and fed the course images and weights it reproduces the course files
+  exactly. Expected values come from the course model (`gen_expected.run_model`), and the files
+  are read back with `gen_expected.check_memories`. Each set also checks that it really reaches
+  its extreme case. Run all sets with `./run_sets.sh` (all 6 pass, 914 cycles each).
+  Checked by breaking the datapath on purpose: `>=` in the argmax passes the course images but
+  fails `tie`; a 21-bit `acc` passes the course images but fails `maxacc` and `minacc`.
 - Done when: all of the above pass in simulation.
 - PDF: "extreme cases", "each time BTNC is pressed ... without the need for a reset".
 
@@ -64,18 +78,22 @@ Team of three: Isam Abbasi (122334), Simão Gomes Silva (110486), Simão Manuel 
 
 > **In short:** the part you can touch: buttons, switches, the display and the LED. Can start right now: it only needs the ports of `circuito`.
 
-- [ ] `board/board_top.vhd`, with the port names used in `board/basys3.xdc` (`clk`, `btnU`, `btnC`,
+- [x] `board/board_top.vhd`, with the port names used in `board/basys3.xdc` (`clk`, `btnU`, `btnC`,
   `sw`, `led0`, `seg`, `dp`, `an`).
-- [ ] BTNU → `reset`, BTNC → `start`: synchronise both buttons (2 flip-flops), debounce BTNC
-  (about 10 ms at 100 MHz), and make **one** 1-cycle `start` pulse per press.
-- [ ] `SW3..SW0` → `img`.
-- [ ] 7-segment display: `img` on the leftmost digit (AN3), `result` on the rightmost (AN0), the
-  other two off. Multiplex with a counter that gives an *enable* pulse, **not** a divided clock
-  (one global clock). Segments and anodes are active low. Decide how to show images 10..15 (hex
-  A..F is simplest).
-- [ ] `LD0` = `done`.
-- [ ] Instantiate `circuito`. Leave the testbench ports (`hValid`, `hAddr`, `hOut`, `oValid`,
+- [x] BTNU → `reset`, BTNC → `start`: synchronise both buttons (2 flip-flops), debounce BTNC
+  (10 ms at 100 MHz), and make **one** 1-cycle `start` pulse per press (`board/btn_pulse.vhd`).
+- [x] `SW3..SW0` → `img` (also through 2 flip-flops).
+- [x] 7-segment display: `img` on the leftmost digit (AN3), `result` on the rightmost (AN0), the
+  other two off. The top bit of a counter selects the digit (each lit 1.3 ms); it is a select
+  signal, not a clock. Images 10..15 are shown as A..F. AN0 stays off while `done` = 0, so no
+  meaningless digit shows after a reset.
+- [x] `LD0` = `done`.
+- [x] Instantiate `circuito`. Leave the testbench ports (`hValid`, `hAddr`, `hOut`, `oValid`,
   `oAddr`, `oOut`) unconnected (`open`).
+- [x] `sim/board_top_tb.vhd`: presses BTNC with bounce on both edges for three images with no
+  reset, then BTNU. Checks one 1-clock start pulse per press, LD0, and the digit shown on AN3 and
+  AN0. Passes in GHDL; without the debounce it fails (9 start pulses for one press). GHDL
+  synthesis of `board_top`: no errors, no latches.
 - [ ] Set `board_top` as the top, enable `board/basys3.xdc`, generate the bitstream, and classify
   the 16 images on the board one after the other.
 - Done when: the 16 images classify on the board as in simulation (14 right, images 2 and 7 give
@@ -243,25 +261,26 @@ Course materials, as given, are in `materials/`:
 - `IMem.vhd`, `WMem0.vhd`, `WMem1.vhd`: memories from the course page
 - `SW-model-2026116/`: Python reference model (`mlp_model.py`), the 16 test images (`.pgm`) and the
   weights (`w0.txt`, `w1.txt`)
-- Not in the repo yet: the course memory generator `gen_mem.py` (named in the headers of the memory
-  files). Piece 3 needs it, from the course page, to generate the extreme-case memories.
+- The course memory generator `gen_mem.py` (named in the headers of the memory files) is not in
+  the repo: the extreme-case memories come from our own `scripts/gen_extreme.py`.
 
-Current state (branch `piece1-layer0`): `src/datapath.vhd` and `src/control.vhd` are rewritten
-for layer 0; `src/circuito.vhd` (the MLP top) and `sim/circuito_tb.vhd` are being rewritten from
-the Lab 2 versions. We keep the Lab 2 names: the MLP top entity is **`circuito`** and its
-testbench **`circuito_tb`**. `board/basys3.xdc` has the Basys 3 pins for the board top (clock, BTNU, BTNC, SW3..SW0, LD0, 7-segment display).
+We keep the Lab 2 names: the MLP top entity is **`circuito`** and its testbench **`circuito_tb`**.
+The board top is **`board_top`** (`board/`), with the Basys 3 pins in `board/basys3.xdc`.
 Create the Vivado project by hand in `vivado/` (ignored by git); do not
 commit Vivado project files.
 
-Planned layout of our own files (same conventions as Lab 2):
+Layout of our own files (same conventions as Lab 2):
 
 ```
 src/       VHDL of the design (one entity per file)
 sim/       testbenches, wave configs, generated expected-value packages
 scripts/   Python tools (expected values, extreme-case memories, GHDL memory models)
-board/     Basys 3 top level and constraints (.xdc)
+board/     Basys 3 top level (board_top, btn_pulse) and constraints (.xdc)
 report/    LaTeX source, figures
 ghdl/      GHDL-only stand-ins for IMem and WMem0 (never add these to Vivado)
+mems/      extreme-case memory sets (piece 3): mems/<set>/{IMem,WMem0,WMem1}.vhd,
+           mems/<set>/sim/ = GHDL models + expected values of that set
+run_sets.sh  runs circuito_tb on the course memories and every set in mems/ (GHDL)
 ```
 
 ### Simulating without Vivado (GHDL)
@@ -276,7 +295,10 @@ reproduces the half swap of the real macro, so `circuito`'s `im_fix` is needed i
 ```
 ~/Desktop/uni/psd/tools/link.sh .             # once: links sim.sh and vcd_table.py
 python3 scripts/gen_ghdl_mems.py              # only if the memory files change
-./sim.sh circuito_tb 250us --no-wave          # must end with circuito_tb PASSED
+./sim.sh circuito_tb 300us --no-wave          # must end with circuito_tb PASSED (set course)
+./sim.sh board_top_tb 100us --no-wave         # must end with board_top_tb PASSED
+python3 scripts/gen_extreme.py                # only if the extreme sets change
+./run_sets.sh                                 # course + 5 extreme sets: 6 passed, 0 failed
 ```
 
 ## Setting up the Vivado project
@@ -288,20 +310,24 @@ Vivado 2025.2.
    ignored by git). RTL Project, tick *Do not specify sources at this time*.
    Part: `xc7a35tcpg236-1`. Finish.
 2. **Add Sources → design sources → Add Files:** everything in `src/`, plus
-   `materials/IMem.vhd`, `materials/WMem0.vhd`, `materials/WMem1.vhd`.
+   `materials/IMem.vhd`, `materials/WMem0.vhd`, `materials/WMem1.vhd`, plus `board/board_top.vhd`
+   and `board/btn_pulse.vhd`.
    **Untick "Copy sources into project"**, so that edits go to the files git tracks.
 3. **Add Sources → simulation sources:** the testbench(es) in `sim/`, copy unticked.
 4. **Add Sources → constraints:** `board/basys3.xdc`, copy unticked. Only enable it when the board
    top is the top module (right-click → Disable File while simulating or synthesising `circuito` alone).
-5. **Set as Top:** `circuito` (or the board top for the bitstream); simulation top: `circuito_tb`.
-   Simulation run time: about 300 us (the 16 images, then the restart tests).
+5. **Set as Top:** `circuito` (or `board_top` for the bitstream); simulation top: `circuito_tb`
+   (or `board_top_tb`). Simulation run time: about 300 us for `circuito_tb` (the 16 images, then
+   the restart tests), 40 us for `board_top_tb`.
 6. After `git pull`, new files in `src/` or `sim/` must be added to the project by hand
    (Add Sources again); edited files are picked up automatically.
 
-7. Also add `sim/mlp_expected_pkg.vhd` to the simulation sources: `circuito_tb` uses it.
-
-Note: until `circuito_tb.vhd` is rewritten (piece 1, part 8), it still refers to the Lab 2
-`mem_data_pkg`, so Vivado will show it as missing. That is expected.
+7. Also add `sim/mlp_expected_pkg.vhd` to the simulation sources: `circuito_tb` and
+   `board_top_tb` use it.
+8. An extreme-case set in Vivado (optional, GHDL already runs them all): replace the three
+   `materials/` memories with `mems/<set>/IMem.vhd`, `WMem0.vhd`, `WMem1.vhd`, and
+   `sim/mlp_expected_pkg.vhd` with `mems/<set>/sim/mlp_expected_pkg.vhd`. Never add the
+   `*_ghdl.vhd` files to Vivado.
 
 ## Starting point: what we reuse from Lab 2 (version B)
 
