@@ -39,12 +39,17 @@ Team of three: Isam Abbasi (122334), Simão Gomes Silva (110486), Simão Manuel 
 
 > **In short:** try to break it: press start twice, reset in the middle, use huge or negative numbers, make two digits tie. The professor explicitly asks for these tests.
 
-- [ ] Testbench: `start` while a classification is running is ignored (`done` stays 0, the
+- [x] Testbench: `start` while a classification is running is ignored (`done` stays 0, the
   final `result` is unchanged).
-- [ ] Testbench: `reset` in the middle of a run, then a new `start`: correct result.
-- [ ] Testbench: `done` = 0 from `start` until `result` is final, then 1 until the next `start`.
-- [ ] Testbench: the same image twice in a row gives the same result. (Different images back to
+- [x] Testbench: `reset` in the middle of a run, then a new `start`: correct result.
+- [x] Testbench: `done` = 0 from `start` until `result` is final, then 1 until the next `start`.
+- [x] Testbench: the same image twice in a row gives the same result. (Different images back to
   back without reset already pass: `circuito_tb` does all 16 that way.)
+
+  Done in `circuito_tb` (restart tests 1 to 4, after the 16 images); every run also checks that
+  `done` drops right after `start` and that the latency equals the previous run's. Checked by
+  breaking `control` on purpose: accepting `start` during a run, ignoring `reset` in the FSM and
+  never leaving DONE each make the testbench fail.
 - [ ] Extreme memories (needs `gen_mem.py` from the course page, not in the repo yet):
   - maximum accumulation: pixels 15, weights 127;
   - minimum: pixels 15, weights -128 (every `acc` negative, so ReLU makes every `h` = 0);
@@ -289,7 +294,7 @@ Vivado 2025.2.
 4. **Add Sources → constraints:** `board/basys3.xdc`, copy unticked. Only enable it when the board
    top is the top module (right-click → Disable File while simulating or synthesising `circuito` alone).
 5. **Set as Top:** `circuito` (or the board top for the bitstream); simulation top: `circuito_tb`.
-   Simulation run time: about 200 us for the 16 images.
+   Simulation run time: about 300 us (the 16 images, then the restart tests).
 6. After `git pull`, new files in `src/` or `sim/` must be added to the project by hand
    (Add Sources again); edited files are picked up automatically.
 

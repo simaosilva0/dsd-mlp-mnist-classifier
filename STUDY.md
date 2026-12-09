@@ -5,8 +5,11 @@ Notes for the demo, the report and the exam.
 1. [The problem, the numbers and the bit widths](#1-the-problem-the-numbers-and-the-bit-widths)
 2. [Layer-0 datapath](#2-layer-0-datapath)
 3. [Control: FSM, counters, flag chain](#3-control-fsm-counters-flag-chain)
-4. [Simulating without Vivado](#4-simulating-without-vivado)
-5. [Common mistakes](#common-mistakes)
+4. [Layer 1 and argmax](#4-layer-1-and-argmax)
+5. [The top level: circuito](#5-the-top-level-circuito)
+6. [The testbench](#6-the-testbench)
+7. [Simulating without Vivado](#7-simulating-without-vivado)
+8. [Common mistakes](#common-mistakes)
 
 ## 1. The problem, the numbers and the bit widths
 
@@ -98,7 +101,125 @@ pipeline and comes out as part of one neuron's sum.
 - **Flags instead of one counter per stage.** Adding a pipeline stage later only makes the chain
   one flip-flop longer.
 
-## 4. Simulating without Vivado
+## 4. Layer 1 and argmax
+
+`src/datapath.vhd`, bottom half, driven by `ld_q`, `ld_o`, `clr_o` and the argmax signals from
+`control.vhd`. Each `h[m]` is added into the 10 scores as soon as it comes out of layer 0, and
+after the last one the circuit picks the biggest score.
+
+### Theory
+- **Overlap.** A new `h[m]` arrives every 7 cycles, and layer 1 needs one cycle per stage for it.
+  Layer 1 has its own multipliers and its own memory (WM1), so it never stops layer 0. The only
+  cost is one cycle at the end: `h[127]` comes out at tick 902 and the last `o` update is at 903.
+- **Stage Q** (`ld_q = l(6)`, the `hValid` cycle): `q_reg[j] <= (w1[j][m] * h[m]) >> 5` for the
+  10 digits at once. `h` gets a `'0'` in front to become signed (22 bits); 22 x 8 gives 30 bits,
+  the real range fits in 29, and `>> 5` keeps bits 28..5, which is 24 bits.
+- **Stage O** (`ld_o = l(7)`, one cycle later): `o_reg[j] <= o_reg[j] + q_reg[j]`, 31 bits each.
+  `clr_o` (the cycle `start` is accepted) sets all ten to 0 and has priority.
+- **WM1 timing.** The WM1 address is `hcnt`, the index of the next `h`. It changes right after
+  `h[m-1]` comes out, and WM1 answers one cycle later, so row `m` is ready 5 cycles before
+  `ld_q` needs it.
+- **Argmax**, in state ARGMAX, counter `k` = 0..9. A 10:1 mux picks `o[k]`. At `k = 0`
+  (`amax_first`) the best value becomes `o[0]` and the best index 0; at `k = 1..9` (`amax_step`)
+  the best is replaced only if `o[k] > best`. `result` is the best index.
+
+### Decisions
+- **`h` in one register, no memory.** Each `h[m]` is used by layer 1 right away and never again.
+  A 128-entry memory would only be needed if layer 1 ran after layer 0.
+- **`o` in ten registers, no memory.** All ten are updated in the same cycle; a memory has one or
+  two ports, so it could not take ten writes at once. Cost: 310 flip-flops, out of about 41 600.
+- **Sequential argmax with one comparator.** 10 cycles out of 914 (about 1 %), one 31-bit
+  comparator and a mux. A tree of 9 comparators would save about 6 cycles for much more logic.
+- **Strict `>`.** On a tie the older, lower index stays, so the first maximum wins, as in the PDF.
+- **The mux returns 0 for `k > 9`.** For one cycle after the scan `k` reaches 10 while the FSM
+  enters DONE; the guard keeps the mux from indexing an `o` that does not exist.
+- **`result` is only meaningful while `done = 1`.** During the scan it changes (for image 0:
+  0, 3, 6) while `done` is still 0.
+- **10 DSPs.** The 22 x 8 products of layer 1 are big enough that Vivado maps each one to a DSP.
+
+## 5. The top level: circuito
+
+`src/circuito.vhd` is wiring only: control, datapath, IMem, WMem0 and WMem1, with the ports the
+PDF asks for (`clk`, `reset`, `start`, `img`, `done`, `result`, `hValid`, `hAddr`, `hOut`).
+
+### Theory
+- **A structural architecture** only instantiates entities and connects them with signals; it
+  has no processes and no logic of its own. All behaviour is in `control` and `datapath`.
+- **The IM half swap.** `IMem` is built from Vivado's `BRAM_SINGLE_MACRO` with 64-bit words. For
+  that width the macro connects the BRAM outputs the wrong way round: the lower 32 bits of each
+  stored word (pixels `k..k+7`) come out on bits 63..32, and the upper 32 bits on 31..0. Each
+  pixel was then multiplied by the wrong weight.
+- How it was found: image 0 gave `h[5] = 78` (expected 0) and `h[10] = 0` (expected 1708).
+  Recomputing in Python under several guesses, only "halves swapped" gave exactly those values.
+  Vivado's own `BRAM_SINGLE_MACRO.vhd` confirms it.
+
+### Decisions
+- **Fixed with wiring (`im_fix`).** The loop crosses the two halves of each bank back before the
+  datapath, so the datapath still sees pixel `p` in bits `4p+3..4p`. It costs no hardware. WMem0
+  is not affected, because 32-bit words use a different part of the macro.
+- **`hAddr` also drives the WM1 address.** It is the same counter, so no extra logic is needed.
+- **Extra ports `oValid`, `oAddr`, `oOut`.** They let the testbench check every `o[j]` during the
+  argmax scan. They are not in the PDF list and are marked temporary; the board top leaves them
+  unconnected.
+
+## 6. The testbench
+
+`sim/circuito_tb.vhd` classifies the 16 images back to back with no reset in between and checks
+everything against `sim/mlp_expected_pkg.vhd`, which `scripts/gen_expected.py` generates from the
+course Python model.
+
+### Theory
+- **Self-checking testbench:** it compares the outputs with known right answers, reports every
+  mismatch and ends with PASSED or FAILED, so nobody has to read waveforms to know the result.
+  (GHDL stops at the first `severity error`; Vivado keeps going and counts.)
+- **Stimulus and monitors are separate processes.** `stimulus` drives the inputs and waits for
+  `done`; `h_monitor` and `o_monitor` only watch the outputs on every rising edge with `hValid` or
+  `oValid` = 1 and check the value and the index order (0..127, 0..9).
+- **Inputs change on the falling edge**, half a cycle away from the rising edge where the
+  circuit samples them, so there is never a race between the testbench and the circuit.
+
+### Decisions
+- **The monitors don't assume when a value appears.** They check every value that comes out,
+  whenever it comes out. The same testbench keeps working if pipeline stages are added, and in
+  the post-implementation timing simulation.
+- **One error counter per process.** In VHDL a signal written by two processes has two drivers,
+  which does not work for an integer, so each process counts its own errors and `stimulus` adds
+  them up at the end.
+- **Two kinds of correct.** `result = RESULT_EXP` means the circuit matches the model (the test
+  passes); `result = TRUE_DIGIT` is the PDF's "number of correct classifications", 14 of 16,
+  because the model itself gets images 2 and 7 wrong.
+- **Timeout of 2000 cycles** for `done`, so a stuck FSM ends the simulation with a message
+  instead of running forever.
+
+### Restart tests (piece 3)
+After the 16 images, four tests check what one run cannot show: that a new `start` works with no
+reset, that a `start` during a run does nothing, and that `reset` works at any moment.
+
+1. The same image twice (`classify(7)` twice).
+2. `start` pressed again at cycle 400 with another image (`classify(3, 400, 12)`): must be
+   ignored. A different image is used so that accepting it would change `result` (5 instead of 2).
+3. `reset` for 2 cycles at cycle 300 of image 9 (`reset_mid_run`), then image 4 must be fully
+   correct, so nothing from the interrupted run survives.
+4. `hold_check(50)`: with no new start, `done` stays 1 and `result` stays the same.
+
+Every run also checks two things:
+- **`done` = 0 one cycle after `start`.** Without it, test 1 would pass even if the circuit never
+  started again, because `done` and `result` would still hold the first run's (correct) values.
+- **The same latency as the previous run.** A start that secretly restarted the run, or a flag
+  left over from the last one, would change the cycle count. It compares with the previous run
+  instead of a fixed 914, so it still works if pipeline stages are added.
+
+Decisions:
+- **`run_start`, not `start`, resets the monitors.** In test 2 the circuit correctly ignores the
+  second `start`, but a monitor that reset on `start` would restart its count and report a
+  correct `h[56]` as out of order. A testbench signal should say what the testbench means (a real
+  run starts), not copy an input pin.
+- **The tests were checked by breaking the circuit on purpose.** Accepting `start` during a run
+  fails test 2 (`hAddr = 0, expected 56`); ignoring `reset` in the FSM fails test 3; never
+  leaving DONE fails the `done` check (`done still 1 after start`).
+- **The "14 of 16" report comes before the restart tests**, so the extra runs are not counted.
+
+## 7. Simulating without Vivado
 
 `scripts/gen_ghdl_mems.py` writes `ghdl/IMem_ghdl.vhd` and `ghdl/WMem0_ghdl.vhd`;
 `sim_sources.txt` tells `sim.sh` to compile them instead of the course files.
