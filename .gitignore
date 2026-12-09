@@ -25,3 +25,4 @@ __pycache__/
 sim.sh
 vcd_table.py
 vhdl_ls.toml
+build_sim_sources.bak

@@ -6,6 +6,7 @@ use ieee.std_logic_1164.all;
 
 package mlp_expected_pkg is
 
+  constant SET_NAME   : string  := "course";
   constant DIV_MODE   : string  := "shift";
   constant NUM_IMAGES : natural := 16;
 

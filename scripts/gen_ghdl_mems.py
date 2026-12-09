@@ -129,4 +129,5 @@ def main():
     print(f"wrote {out_dir / 'IMem_ghdl.vhd'} and {out_dir / 'WMem0_ghdl.vhd'}")
 
 
-main()
+if __name__ == "__main__":
+    main()

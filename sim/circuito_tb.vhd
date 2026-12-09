@@ -9,6 +9,7 @@
 -- Piece 3, restart tests (after the 16 images): the same image twice, start
 -- during a run (ignored), reset in the middle of a run, done/result held.
 -- Every run also checks: done = 0 right after start, same latency as before.
+-- Memory set: the course memories, or an extreme-case set (./run_sets.sh <set>).
 -- Does not assume any latency: it waits for done (timeout 2000 cycles).
 -------------------------------------------------------------------------------
 library ieee;
@@ -267,8 +268,11 @@ begin
     for n in 0 to NUM_IMAGES - 1 loop
       classify(n);
     end loop;
-    report integer'image(correct) & " of " & integer'image(NUM_IMAGES)
-      & " images classified correctly (vs the drawn digit)";
+    -- only the course images have drawn digits (the extreme-case sets of piece 3 don't)
+    if SET_NAME = "course" then
+      report integer'image(correct) & " of " & integer'image(NUM_IMAGES)
+        & " images classified correctly (vs the drawn digit)";
+    end if;
 
     -- piece 3: restart tests
     report "restart test 1: the same image twice";
@@ -286,7 +290,7 @@ begin
     wait until falling_edge(clk);
     total := h_errors + o_errors + run_errors;
     if total = 0 then
-      report "circuito_tb PASSED: all h, o and result match the model, restart tests pass (division "
+      report "circuito_tb PASSED (set " & SET_NAME & "): all h, o and result match the model, restart tests pass (division "
         & DIV_MODE & "), latency " & integer'image(latency) & " cycles = "
         & integer'image(latency * (CLK_PERIOD / 1 ps) / 1000) & " ns at "
         & integer'image(CLK_PERIOD / 1 ps) & " ps clock";
