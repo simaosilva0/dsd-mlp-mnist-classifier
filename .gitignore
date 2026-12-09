@@ -20,3 +20,8 @@ vivado/
 
 # Python
 __pycache__/
+
+# Local links to the shared GHDL tools (~/Desktop/uni/psd/tools/link.sh)
+sim.sh
+vcd_table.py
+vhdl_ls.toml

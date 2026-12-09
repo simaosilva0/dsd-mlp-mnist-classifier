@@ -1,0 +1,5 @@
+# GHDL sources (Vivado ignores this file). ghdl/ = stand-ins for IMem/WMem0 from scripts/gen_ghdl_mems.py
+ghdl/*.vhd
+materials/WMem1.vhd
+src/*.vhd
+sim/*.vhd

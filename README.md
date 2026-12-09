@@ -13,7 +13,7 @@ Team of three: Isam Abbasi (122334), Simão Gomes Silva (110486), Simão Manuel 
 | 0 | Expected values from the SW model | Done | Isam | 26-11 |
 | 1 | Layer 0 (the 128 `h`) | Done in simulation | Isam | 03-12 |
 | 2 | Layer 1, argmax, `done`/`result` | Done in simulation | Isam | 07-12 |
-| 3 | [Restart and extreme cases](#piece-3-restart-and-extreme-cases) | **Next** | ____ | 10-12 |
+| 3 | [Restart and extreme cases](#piece-3-restart-and-extreme-cases) | **In progress** (branch `piece3-extreme`) | Simão Gomes Silva | 10-12 |
 | 4 | [Board top and demo](#piece-4-board-top) | **Next, in parallel with 3** | ____ | 12-12 |
 | 5 | [Implementation and timing](#piece-5-implementation-and-timing) | After 4 | ____ | 14-12 |
 | 6 | [Report (11 pages)](#piece-6-report-11-pages) | Diagrams can start now | all | 23-12 |
@@ -253,9 +253,25 @@ Planned layout of our own files (same conventions as Lab 2):
 ```
 src/       VHDL of the design (one entity per file)
 sim/       testbenches, wave configs, generated expected-value packages
-scripts/   Python tools (expected values, extreme-case memories)
+scripts/   Python tools (expected values, extreme-case memories, GHDL memory models)
 board/     Basys 3 top level and constraints (.xdc)
 report/    LaTeX source, figures
+ghdl/      GHDL-only stand-ins for IMem and WMem0 (never add these to Vivado)
+```
+
+### Simulating without Vivado (GHDL)
+
+GHDL can't compile `IMem` and `WMem0`: they use Xilinx `BRAM_SINGLE_MACRO`, which only exists
+inside Vivado. `scripts/gen_ghdl_mems.py` reads the bank contents (`INIT_xx`) of those files and
+writes plain VHDL ROMs with the same entity names, ports and 1-clock read into `ghdl/`. The IM model
+reproduces the half swap of the real macro, so `circuito`'s `im_fix` is needed in GHDL too
+(checked: a model without the swap fails with `h[5] = 78, expected 0`, the symptom seen in Vivado).
+`sim_sources.txt` lists the files GHDL compiles. `WMem1` is plain VHDL and is used as given.
+
+```
+~/Desktop/uni/psd/tools/link.sh .             # once: links sim.sh and vcd_table.py
+python3 scripts/gen_ghdl_mems.py              # only if the memory files change
+./sim.sh circuito_tb 250us --no-wave          # must end with circuito_tb PASSED
 ```
 
 ## Setting up the Vivado project
