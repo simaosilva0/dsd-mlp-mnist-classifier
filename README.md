@@ -13,12 +13,12 @@ Team of three: Isam Abbasi (122334), Simão Gomes Silva (110486), Simão Manuel 
 | 0 | Expected values from the SW model | Done | Isam | 26-11 |
 | 1 | Layer 0 (the 128 `h`) | Done in simulation | Isam | 03-12 |
 | 2 | Layer 1, argmax, `done`/`result` | Done in simulation | Isam | 07-12 |
-| 3 | [Restart and extreme cases](#piece-3-restart-and-extreme-cases) | Done in simulation (branch `piece3-extreme`) | Simão Gomes Silva | 10-12 |
-| 4 | [Board top and demo](#piece-4-board-top) | Done in simulation, **to test on the board** (branch `piece3-extreme`) | Simão Gomes Silva | 12-12 |
-| 5 | [Implementation and timing](#piece-5-implementation-and-timing) | **Next** | ____ | 14-12 |
+| 3 | [Restart and extreme cases](#piece-3-restart-and-extreme-cases) | Done in simulation | Simão Gomes Silva | 10-12 |
+| 4 | [Board top and demo](#piece-4-board-top) | **Done: works on the board** | Simão Gomes Silva | 12-12 |
+| 5 | [Implementation and timing](#piece-5-implementation-and-timing) | Timing met; **timing simulation still to do** | Isam | 14-12 |
 | 6 | [Report (11 pages)](#piece-6-report-11-pages) | Diagrams can start now | all | 23-12 |
 
-**Where we are** (pieces 0 to 2 on `main`, pieces 3 and 4 on branch `piece3-extreme`):
+**Where we are** (all on `main`):
 - The circuit classifies all 16 images in simulation and agrees with the Python model on every
   value: all 128 `h`, all 10 `o` and `result`, for every image.
 - 14 of 16 are classified correctly (images 2 and 7 are wrong, the model gets them wrong too).
@@ -26,7 +26,11 @@ Team of three: Isam Abbasi (122334), Simão Gomes Silva (110486), Simão Manuel 
 - Synthesis: 5 331 LUT, 2 030 FF, 35 BRAM, 10 DSP. Details in [Finished pieces](#finished-pieces-details).
 - Restart tests and 5 extreme-case memory sets pass (piece 3); `board_top` passes its testbench
   (piece 4). Both checked in GHDL; see [Simulating without Vivado](#simulating-without-vivado-ghdl).
-- **Not done yet:** never run on the board, timing at 10 ns never checked.
+- **Works on the board:** the 16 images classify as in simulation, BTNC again without reset
+  classifies again (board demo, 16-12).
+- **Timing met at 100 MHz:** WNS +0.428 ns, WHS +0.197 ns, 0 failing endpoints, so Fmax about
+  104 MHz.
+- **Not done yet:** post-implementation timing simulation; the report (23-12).
 
 **How to pick up a piece:**
 1. `git pull` on `main`. In Vivado, add any file that is new since your last pull by hand (Add
@@ -94,8 +98,9 @@ Team of three: Isam Abbasi (122334), Simão Gomes Silva (110486), Simão Manuel 
   reset, then BTNU. Checks one 1-clock start pulse per press, LD0, and the digit shown on AN3 and
   AN0. Passes in GHDL; without the debounce it fails (9 start pulses for one press). GHDL
   synthesis of `board_top`: no errors, no latches.
-- [ ] Set `board_top` as the top, enable `board/basys3.xdc`, generate the bitstream, and classify
-  the 16 images on the board one after the other.
+- [x] Set `board_top` as the top, enable `board/basys3.xdc`, generate the bitstream, and classify
+  the 16 images on the board one after the other. **Works** (16-12): results as in simulation,
+  restart with BTNC and no reset works.
 - Done when: the 16 images classify on the board as in simulation (14 right, images 2 and 7 give
   9 and 8).
 - PDF: board interface (Figure 5), demonstration.
@@ -104,9 +109,16 @@ Team of three: Isam Abbasi (122334), Simão Gomes Silva (110486), Simão Manuel 
 
 > **In short:** make sure the real chip is fast enough at 100 MHz, and measure the numbers the report needs.
 
-- [ ] Implementation with `board_top` as the top and the board `.xdc` (clock 10 ns). Record WNS,
-  WHS and the critical path.
-- [ ] If WNS < 0: add pipeline registers in layer 0 (each costs 1 cycle of latency). Last resort:
+- [x] Implementation with `board_top` as the top and the board `.xdc` (clock 10 ns): **timing met**.
+
+  | WNS | WHS | WPWS | Failing endpoints | Endpoints |
+  |---|---|---|---|---|
+  | +0.428 ns | +0.197 ns | +4.020 ns | 0 | 5 287 |
+
+  Critical path 10 - 0.428 = 9.57 ns, so **Fmax about 104 MHz**. At 100 MHz: 914 cycles = **9.14 us
+  per image, about 109 000 images/s, about 11.1 GMAC/s**. Still to record: which path is the
+  critical one (Timing > Intra-Clock Paths > worst path).
+- [x] (Not needed: WNS > 0.) If WNS < 0: add pipeline registers in layer 0 (each costs 1 cycle of latency). Last resort:
   a slower clock derived from the 100 MHz one.
 - [ ] Post-implementation timing simulation of `circuito_tb` with all 16 images.
 - [ ] Resources after implementation (LUT, FF, BRAM, DSP).
