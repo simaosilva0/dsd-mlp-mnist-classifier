@@ -121,6 +121,27 @@ Team of three: Isam Abbasi (122334), Simão Gomes Silva (110486), Simão Manuel 
 - [x] (Not needed: WNS > 0.) If WNS < 0: add pipeline registers in layer 0 (each costs 1 cycle of latency). Last resort:
   a slower clock derived from the 100 MHz one.
 - [ ] Post-implementation timing simulation of `circuito_tb` with all 16 images.
+
+  **Why with `circuito` as the top, not `board_top`:** a timing simulation can only simulate the
+  top that was implemented, with the hierarchy flattened, so `circuito_tb` needs `circuito`
+  implemented on its own. `board_top_tb` is no alternative: the netlist keeps the real 10 ms
+  debounce (1 000 000 cycles per press), and it only sees the display, not `h` and `o`. With
+  `circuito` as the top the timing simulation checks every `h`, `o` and `result` of the 16 images
+  and the restart tests, with the real gate and wire delays.
+
+  **How (Vivado):**
+  1. Keep a copy of `board_top.bit` (the board build is rebuilt afterwards).
+  2. Add Sources → constraints → **Create Constraint Set** `timing_sim`, add `sim/sim_clock.xdc`
+     to it (copy unticked), right-click `timing_sim` → **Make Active**. It only sets the 10 ns
+     clock; no pins, never used for a bitstream.
+  3. Set `circuito` as the top. Run Synthesis, Run Implementation (no bitstream); check WNS ≥ 0.
+  4. Simulation top `circuito_tb`. **Run Simulation → Run Post-Implementation Timing
+     Simulation**, then `run all`. Slower than behavioural (minutes). Must end with
+     `circuito_tb PASSED`, 914 cycles.
+  5. Switch back: `board_top` as the top, `constrs_1` (with `board/basys3.xdc`) active.
+
+  `circuito_tb` holds `reset` for 20 cycles (200 ns): in a timing simulation the global reset
+  (GSR) freezes every flip-flop for the first 100 ns.
 - [ ] Resources after implementation (LUT, FF, BRAM, DSP).
 - [ ] Look into the open questions from synthesis: the DSP report (was `q_reg` absorbed into the
   DSPs?), why LUTs went down with layer 1, the ~177 cells inside each IM bank.

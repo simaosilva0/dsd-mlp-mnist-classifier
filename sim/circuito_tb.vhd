@@ -256,9 +256,11 @@ begin
     end procedure;
 
   begin
-    -- synchronous reset for 5 cycles
+    -- synchronous reset for 20 cycles (200 ns). In the post-implementation timing
+    -- simulation the global reset (GSR) holds every flip-flop for the first 100 ns,
+    -- so the first start must come after that.
     reset <= '1';
-    for i in 1 to 5 loop
+    for i in 1 to 20 loop
       wait until rising_edge(clk);
     end loop;
     wait until falling_edge(clk);
